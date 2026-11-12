@@ -9,6 +9,8 @@
 // Output:      a "READY" line once capture has actually started,
 //              "DONE <path>" on successful finalization.
 // Exit code:   0 = ok · 2 = no Screen Recording permission / startup error
+//              3 = the stream was stopped by the system mid-recording (the WAV
+//                  is finalized first; the parent starts a new segment)
 //
 // IMPORTANT (TCC): the Screen Recording permission is bound to the PARENT app
 // (hangar.app) — thanks to the stable codesign cert it survives across builds.
@@ -81,8 +83,21 @@ final class AudioWriter: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        FileHandle.standardError.write("ERR stream stopped: \(error)\n".data(using: .utf8)!)
-        exit(2)
+        // The system ended the capture (display sleep, screen lock, the user
+        // stopping it from the menu bar indicator, a media-server reset...).
+        // Log the exact reason (the parent writes stderr to syscap.log) and
+        // FINALIZE the WAV header before exiting, without close() the RIFF
+        // sizes stay 0 and every reader sees a 0-second file.
+        let ns = error as NSError
+        FileHandle.standardError.write(
+            "ERR stream stopped: domain=\(ns.domain) code=\(ns.code) \(ns.localizedDescription) audioBuffers=\(audioCount) videoFrames=\(videoCount)\n"
+                .data(using: .utf8)!)
+        close()
+        print("STOPPED \(ns.code)")
+        fflush(stdout)
+        // Exit code 3 = the stream died mid-recording (distinct from 2 =
+        // startup / permission failure), the parent restarts the capture.
+        exit(3)
     }
 
     func close() {

@@ -186,6 +186,40 @@ function Overlay() {
     } catch { /* non-critical */ }
   }, []);
 
+  // System-audio watchdog (backend syscap supervisor): macOS can end the
+  // capture mid-meeting, the backend restarts it, here we make it VISIBLE.
+  // "lost" is throttled (a flapping capture must not spam notifications),
+  // "restored" is only shown after a "lost" was shown.
+  const sysLostShownRef = useRef<number>(0);
+  useEffect(() => {
+    const un = listen<{ state: string; restarts: number; detail: string }>("syscap-status", (e) => {
+      const { state } = e.payload;
+      const now = Date.now();
+      if (state === "lost") {
+        if (now - sysLostShownRef.current > 60_000) {
+          sysLostShownRef.current = now;
+          notify(
+            t("LAVOX — kiesett a rendszerhang"),
+            t("A többiek hangjának rögzítése megszakadt, újraindítom. A mikrofon közben megy tovább."),
+          );
+        }
+      } else if (state === "restored") {
+        if (sysLostShownRef.current > 0) {
+          sysLostShownRef.current = 0;
+          notify(t("LAVOX — rendszerhang helyreállt"), t("A többiek hangja újra rögzül."));
+        }
+      } else if (state === "failed" && e.payload.detail !== "no-permission") {
+        notify(
+          t("LAVOX — RENDSZERHANG NEM ÁLLÍTHATÓ VISSZA"),
+          t("A felvétel innentől csak a mikrofont rögzíti. Ha fontos a meeting, állítsd le és indítsd újra."),
+        );
+      }
+    });
+    return () => {
+      un.then((f) => f()).catch(() => {});
+    };
+  }, [notify]);
+
   const startMeetRec = useCallback(async (info: MeetInfo) => {
     setMeetPrompt(null);
     try {
@@ -298,14 +332,26 @@ function Overlay() {
       // JSON: { mic: path, system: path|null }, the old format (plain path) is also accepted
       let mic = raw;
       let system: string | null = null;
+      let coverage: number | null = null;
+      let restarts = 0;
       try {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === "object" && parsed.mic) {
           mic = parsed.mic;
           system = parsed.system ?? null;
+          coverage = typeof parsed.system_coverage === "number" ? parsed.system_coverage : null;
+          restarts = typeof parsed.system_restarts === "number" ? parsed.system_restarts : 0;
         }
       } catch { /* plain path, old backend */ }
-      if (system) {
+      sysLostShownRef.current = 0;
+      if (system && coverage !== null && coverage < 0.9) {
+        notify(
+          t("LAVOX — meeting mentve (hiányos rendszerhang!)"),
+          t("A többiek hangja a felvétel {pct}%-án van meg ({n} újraindítás). Részletek: syscap.log a felvétel mappájában.")
+            .replace("{pct}", String(Math.round(coverage * 100)))
+            .replace("{n}", String(restarts)),
+        );
+      } else if (system) {
         notify(t("LAVOX — meeting mentve (2 sáv)"), `${t("Mikrofon + rendszerhang:")}\n${mic}\n${system}`);
       } else {
         notify(

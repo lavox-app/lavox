@@ -12,6 +12,7 @@ mod notch;
 mod model;
 mod recorder;
 mod remote;
+mod syscap;
 mod transcribe;
 
 use model::CaptureResult;
@@ -20,9 +21,8 @@ use transcribe::TranscriptResult;
 use std::sync::Mutex as StdMutex;
 
 static ACTIVE_RECORDING: StdMutex<Option<recorder::StreamingRecorder>> = StdMutex::new(None);
-// Running instance of the system-audio recorder helper (syscap) + target WAV path.
-// A meeting recording captures two tracks: microphone (you) + system audio (the others).
-static ACTIVE_SYSCAP: StdMutex<Option<(std::process::Child, String)>> = StdMutex::new(None);
+// The system-audio helper (syscap) of the active recording lives in the
+// `syscap` module (supervised, restarted if macOS ends the capture).
 // Id of the ACTIVE meeting recording (= the name of the persistent directory).
 static ACTIVE_MEETING_ID: StdMutex<Option<String>> = StdMutex::new(None);
 // Kind of recording: "meeting" (Meet Bridge / calendar) or "video" (manual, from the bar).
@@ -445,18 +445,18 @@ fn find_syscap() -> Option<std::path::PathBuf> {
 }
 
 #[tauri::command]
-fn start_meeting_record() -> Result<String, String> {
-    start_capture_with_kind("meeting")
+fn start_meeting_record(app: tauri::AppHandle) -> Result<String, String> {
+    start_capture_with_kind(Some(app), "meeting")
 }
 
 /// Manual video recording from the bar, the same machinery (mic + screen +
 /// system audio), just entered into the registry with kind "video".
 #[tauri::command]
-fn start_video_record() -> Result<String, String> {
-    start_capture_with_kind("video")
+fn start_video_record(app: tauri::AppHandle) -> Result<String, String> {
+    start_capture_with_kind(Some(app), "video")
 }
 
-fn start_capture_with_kind(kind: &str) -> Result<String, String> {
+fn start_capture_with_kind(app: Option<tauri::AppHandle>, kind: &str) -> Result<String, String> {
     let mut guard = ACTIVE_RECORDING.lock().map_err(|e| e.to_string())?;
     if guard.is_some() {
         return Err("A recording is already running".to_string());
@@ -474,38 +474,19 @@ fn start_capture_with_kind(kind: &str) -> Result<String, String> {
     let rec_dir = meetings_dir().join(&rec_id);
     let _ = std::fs::create_dir_all(&rec_dir);
     if let Ok(mut mg) = ACTIVE_MEETING_ID.lock() {
-        *mg = Some(rec_id);
+        *mg = Some(rec_id.clone());
     }
+    let started_ms = chrono::Local::now().timestamp_millis();
     if let Ok(mut sg) = ACTIVE_RECORD_STARTED_MS.lock() {
-        *sg = Some(chrono::Local::now().timestamp_millis());
+        *sg = Some(started_ms);
     }
 
     // System-audio track (the OTHER meeting participants): syscap helper.
     // If the helper is missing or there is no permission, we carry on in
     // mic-only mode, stop reports back what got saved.
-    let sys_path = rec_dir.join("system.wav");
-    let video_path = rec_dir.join("screen.mov");
     let display_idx = SELECTED_DISPLAY.load(std::sync::atomic::Ordering::Relaxed);
     if let Some(helper) = find_syscap() {
-        match std::process::Command::new(&helper)
-            .arg(&sys_path)
-            .arg("--video")
-            .arg(&video_path)
-            .arg("--display")
-            .arg(display_idx.to_string())
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
-                if let Ok(mut sg) = ACTIVE_SYSCAP.lock() {
-                    *sg = Some((child, sys_path.to_string_lossy().to_string()));
-                }
-                dbg("SYSCAP_STARTED");
-            }
-            Err(e) => dbg(&format!("SYSCAP_SPAWN_FAIL {e}")),
-        }
+        syscap::start(app, helper, rec_id, rec_dir, display_idx, started_ms);
     } else {
         dbg("SYSCAP_NOT_FOUND");
     }
@@ -572,6 +553,13 @@ pub(crate) struct MeetingRecordEntry {
     pub kind: String,
     #[serde(default)]
     pub imported: bool,
+    /// Share of the mic duration covered by real system audio (0..1). None on
+    /// old entries / mic-only recordings.
+    #[serde(default)]
+    pub system_coverage: Option<f64>,
+    /// How many times the system-audio capture had to be restarted.
+    #[serde(default)]
+    pub system_restarts: u32,
 }
 
 fn default_kind() -> String {
@@ -618,36 +606,20 @@ fn stop_meeting_record(title: String) -> Result<String, String> {
     let mic_path = rec_dir.join("mic.wav");
     rec.stop_and_save(&mic_path.to_string_lossy())?;
 
-    // Stopping the system-audio helper: close stdin (EOF) → graceful finalize,
-    // kill after a grace period.
-    let mut system_path: Option<String> = None;
-    if let Ok(mut sg) = ACTIVE_SYSCAP.lock() {
-        if let Some((mut child, sys_path)) = sg.take() {
-            drop(child.stdin.take()); // EOF → the helper finalizes the WAV
-            // In video mode finalizing the .mov takes +1.2s, allow plenty.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(6);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) if std::time::Instant::now() < deadline => {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
-                }
-            }
-            // Only counts if actual audio got into it (WAV header > 44 bytes).
-            let ok = std::fs::metadata(&sys_path).map(|m| m.len() > 1000).unwrap_or(false);
-            if ok {
-                system_path = Some(sys_path);
-            } else {
-                let _ = std::fs::remove_file(&sys_path);
-                dbg("SYSCAP_NO_AUDIO (missing permission?)");
-            }
-        }
+    // Stopping the system-audio helper (graceful finalize), then the segments
+    // (if macOS ended the capture mid-recording and it was restarted) are
+    // stitched into one time-aligned system.wav.
+    let sys = syscap::stop();
+    let system_path = sys.system_path.clone();
+    let mic_duration = wav_duration_sec(&mic_path);
+    let system_coverage = system_path
+        .as_ref()
+        .map(|_| if mic_duration > 0.0 { (sys.covered_sec / mic_duration).min(1.0) } else { 1.0 });
+    if sys.restarts > 0 || system_coverage.is_some_and(|c| c < 0.9) {
+        dbg(&format!(
+            "SYSCAP_PARTIAL restarts={} covered_sec={:.1} mic_sec={mic_duration:.1}",
+            sys.restarts, sys.covered_sec
+        ));
     }
 
     // Video track: only counts if a .mov of meaningful size was produced.
@@ -672,12 +644,14 @@ fn stop_meeting_record(title: String) -> Result<String, String> {
             format!("{} {rec_id}", if kind == "video" { "Video" } else { "Meeting" })
         } else { safe_title },
         created_at: chrono::Local::now().to_rfc3339(),
-        duration_sec: wav_duration_sec(&mic_path),
+        duration_sec: mic_duration,
         mic: Some(mic_path.to_string_lossy().to_string()),
         system: system_path.clone(),
         video: video_path.clone(),
         kind,
         imported: false,
+        system_coverage,
+        system_restarts: sys.restarts,
     };
     let mut index = read_meetings_index();
     index.retain(|e| e.id != entry.id);
@@ -727,6 +701,8 @@ fn stop_meeting_record(title: String) -> Result<String, String> {
         "mic": mic_path.to_string_lossy(),
         "system": system_path,
         "video": video_path,
+        "system_coverage": system_coverage,
+        "system_restarts": sys.restarts,
     })
     .to_string())
 }
@@ -807,7 +783,14 @@ async fn remote_transcribe_meeting(
     // TWO-TRACK mode when both tracks exist: the tracks are uploaded SEPARATELY
     // (compressed to 16 kHz), the "me vs. them" separation stays deterministic.
     // The mixed mixed_16k.wav is still produced, but only for playback.
-    let two_track = mic.is_some() && system.is_some();
+    // A system track with big holes would make the merge attribute the others'
+    // speech (only audible through the mic in those gaps) to the recorder, so
+    // below 90% coverage the mixed single-track path is used instead.
+    let system_complete = entry.system_coverage.map_or(true, |c| c >= 0.9);
+    if system.is_some() && !system_complete {
+        dbg(&format!("TWO_TRACK_OFF coverage={:?}", entry.system_coverage));
+    }
+    let two_track = mic.is_some() && system.is_some() && system_complete;
     let mic16_path = rec_dir.join("mic_16k.wav").to_string_lossy().to_string();
     let sys16_path = rec_dir.join("system_16k.wav").to_string_lossy().to_string();
     {

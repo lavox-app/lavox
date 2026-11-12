@@ -28,6 +28,17 @@ export const EN: Record<string, string> = {
   "A többiek hangjához engedélyezd: Rendszerbeállítások → Adatvédelem → Képernyő- és rendszerhang-felvétel → Lavox Hub":
     "To capture other participants' audio, enable Lavox Hub under System Settings → Privacy & Security → Screen & System Audio Recording",
   "Mentés hiba: {msg}": "Save error: {msg}",
+  "LAVOX — kiesett a rendszerhang": "Lavox Hub: system audio dropped",
+  "A többiek hangjának rögzítése megszakadt, újraindítom. A mikrofon közben megy tovább.":
+    "Capturing the other participants' audio stopped, restarting it. The microphone keeps recording.",
+  "LAVOX — rendszerhang helyreállt": "Lavox Hub: system audio restored",
+  "A többiek hangja újra rögzül.": "The other participants' audio is being recorded again.",
+  "LAVOX — RENDSZERHANG NEM ÁLLÍTHATÓ VISSZA": "Lavox Hub: SYSTEM AUDIO CANNOT BE RESTORED",
+  "A felvétel innentől csak a mikrofont rögzíti. Ha fontos a meeting, állítsd le és indítsd újra.":
+    "From now on only the microphone is recorded. If the meeting matters, stop and restart the recording.",
+  "LAVOX — meeting mentve (hiányos rendszerhang!)": "Lavox Hub: meeting saved (incomplete system audio!)",
+  "A többiek hangja a felvétel {pct}%-án van meg ({n} újraindítás). Részletek: syscap.log a felvétel mappájában.":
+    "The other participants' audio covers {pct}% of the recording ({n} restarts). Details: syscap.log in the recording folder.",
   "LAVOX — átirat kész": "Lavox Hub: transcript ready",
   "LAVOX — ÁTIRAT HIBA": "Lavox Hub: transcript error",
   "Ellenőrizd a szerver-beállítást (Beállítások → Beszélők).":
