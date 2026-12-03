@@ -248,7 +248,9 @@ pub fn start(app: tauri::AppHandle, helper: PathBuf) {
                             if gone {
                                 log(&format!("meeting app {key} left the call"));
                                 *sess = None;
-                                left = recording;
+                                // Also when not recording: the bar then just
+                                // closes an unanswered "record?" offer.
+                                left = true;
                             }
                         }
                     },
