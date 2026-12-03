@@ -1,18 +1,21 @@
 {
   "manifest_version": 3,
-  "name": "Lavox Meet Capture",
-  "version": "0.2.0",
-  "description": "Captures Google Meet captions, participants and active-speaker events for the Lavox Hub, with a live status popup.",
+  "name": "Lavox Meeting Capture",
+  "version": "0.3.0",
+  "description": "Captures Google Meet and Microsoft Teams (web) captions, participants and join/leave events for the Lavox Hub, with a live status popup.",
   "permissions": [
     "storage"
   ],
   "host_permissions": [
     "https://meet.google.com/*",
+    "https://teams.microsoft.com/*",
+    "https://teams.cloud.microsoft/*",
+    "https://teams.live.com/*",
     "http://127.0.0.1:5192/*"
   ],
   "action": {
     "default_popup": "popup.html",
-    "default_title": "Lavox Meet Capture: live status"
+    "default_title": "Lavox Meeting Capture: live status"
   },
   "content_scripts": [
     {
@@ -21,6 +24,17 @@
       ],
       "js": [
         "meet-observer.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://teams.microsoft.com/*",
+        "https://teams.cloud.microsoft/*",
+        "https://teams.live.com/*"
+      ],
+      "js": [
+        "teams-observer.js"
       ],
       "run_at": "document_idle"
     },

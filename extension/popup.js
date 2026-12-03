@@ -1,4 +1,4 @@
-// Lavox Meet Capture popup: live status, so you can see whether the observer is catching captions.
+// Lavox Meeting Capture popup: live status, so you can see whether the observer is catching captions.
 
 async function render() {
   const el = document.getElementById("s");
@@ -10,9 +10,9 @@ async function render() {
 
     if (!live || Date.now() - (live.t || 0) > 15000) {
       el.innerHTML = `
-        <div class="row"><span class="k">Observer</span><span class="v bad">not running / no Meet tab</span></div>
+        <div class="row"><span class="k">Observer</span><span class="v bad">not running / no meeting tab</span></div>
         <div class="row"><span class="k">Stored sessions</span><span class="v">${sessions.length} (${totalEvents} events)</span></div>
-        <div class="foot">Open a meet.google.com tab and join the call.</div>`;
+        <div class="foot">Open a Google Meet or Microsoft Teams (web) tab and join the call.</div>`;
       return;
     }
 
@@ -29,7 +29,7 @@ async function render() {
       <div class="row"><span class="k">Hub connection</span><span class="v">${live.bar || "?"}</span></div>`;
 
     if (live.captionsOff) {
-      html += `<div class="warnbox">Turn on captions in Meet (CC button). Without them there are no names or text.</div>`;
+      html += `<div class="warnbox">Turn on captions (Meet: CC button · Teams: More → Captions). Without them there are no names or text.</div>`;
     }
     if (live.lastCaption) {
       html += `<div class="cap">„${live.lastCaption}"</div>`;
