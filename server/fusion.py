@@ -133,6 +133,8 @@ def fuse_captions(segments: list[dict], speakers: list[dict] | None, captions: l
             top = max(best.items(), key=lambda kv: kv[1])
             if top[1] >= SEGMENT_OVERRIDE_SIM and votes.get(top[0], 0) >= 0.5:
                 name = top[0]  # identified directly by the text context
+                # A direct caption-text match settles this segment's speaker.
+                seg["speaker_confident"] = True
         if name:
             seg["speaker"] = f"NAME_{_slug(name)}"
             seg["speaker_name"] = name

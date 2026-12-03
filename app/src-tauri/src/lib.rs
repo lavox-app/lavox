@@ -43,6 +43,14 @@ fn selected_mic() -> Option<String> {
 static ACTIVE_DICTATION: StdMutex<Option<recorder::StreamingRecorder>> = StdMutex::new(None);
 // Bundle ID of the app active when dictation STARTED, we re-activate it on insertion.
 static DICTATION_TARGET_APP: StdMutex<Option<String>> = StdMutex::new(None);
+// Metadata of the current/last dictation for the memory ingest: when it
+// started and how long the recorded audio is. Without it every dictation row
+// had duration_sec = NULL and occurred_at = server arrival time.
+struct DictationMeta {
+    started_at: String,
+    duration_sec: Option<f64>,
+}
+static DICTATION_META: StdMutex<Option<DictationMeta>> = StdMutex::new(None);
 // The frontend signals when the pill is idle (thin line), only then does it follow the cursor.
 static FOLLOW_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 // Whether the stop poller is running (reliable stop: we poll for Space being released).
@@ -188,6 +196,12 @@ fn start_dictation_record(app: tauri::AppHandle) -> Result<String, String> {
         level_handle = rec.level_handle();
         *guard = Some(rec);
     }
+    if let Ok(mut m) = DICTATION_META.lock() {
+        *m = Some(DictationMeta {
+            started_at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+            duration_sec: None,
+        });
+    }
     // REAL-TIME WAVEFORM: every ~50ms we send the frontend the current mic
     // level (RMS), so the bars rise ONLY when you are actually speaking.
     // The emitter runs until the recording ends (MIC_EMIT_ACTIVE).
@@ -222,7 +236,48 @@ fn stop_dictation_record() -> Result<String, String> {
     let rec = guard.take().ok_or("No active dictation")?;
     let path = std::env::temp_dir().join("lavox-dictation.wav");
     rec.stop_and_save(&path.to_string_lossy())?;
+    let duration = wav_duration_sec(&path);
+    if let Ok(mut m) = DICTATION_META.lock() {
+        if let Some(meta) = m.as_mut() {
+            meta.duration_sec = Some(duration);
+        }
+    }
     Ok(path.to_string_lossy().to_string())
+}
+
+/// Adds the configured device token, like the meeting upload does
+/// (remote.rs). Without it these calls got a silent 401 whenever the server
+/// had LAVOX_API_KEY set.
+fn with_server_auth(req: reqwest::RequestBuilder, cfg: &remote::ServerConfig) -> reqwest::RequestBuilder {
+    if cfg.api_key.is_empty() {
+        req
+    } else {
+        req.header("Authorization", format!("Bearer {}", cfg.api_key))
+    }
+}
+
+/// Fire-and-forget POST to the local Lavox server; a failure is logged to
+/// /tmp/lavox-ptt.log instead of being swallowed, so a dead learning or
+/// ingest path is diagnosable.
+fn post_to_server(path: &'static str, body: serde_json::Value) {
+    let cfg = remote::load_config();
+    let url = format!("{}{}", cfg.url.trim_end_matches('/'), path);
+    tauri::async_runtime::spawn(async move {
+        let client = match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => return dbg(&format!("POST {path} client error: {e}")),
+        };
+        match with_server_auth(client.post(&url).json(&body), &cfg).send().await {
+            Ok(resp) if !resp.status().is_success() => {
+                dbg(&format!("POST {path} failed: HTTP {}", resp.status()))
+            }
+            Ok(_) => {}
+            Err(e) => dbg(&format!("POST {path} failed: {e}")),
+        }
+    });
 }
 
 /// Submits the finished dictation to Lavox Memory (local server, fire-and-forget).
@@ -250,41 +305,32 @@ pub(crate) fn learn_correction(raw: String, corrected: String) {
     if raw.trim().is_empty() || corrected.trim().is_empty() || raw == corrected {
         return;
     }
-    let cfg = remote::load_config();
-    let url = format!("{}/api/dictionary/learn", cfg.url.trim_end_matches('/'));
-    tauri::async_runtime::spawn(async move {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build();
-        if let Ok(client) = client {
-            let _ = client
-                .post(&url)
-                .json(&serde_json::json!({ "raw": raw, "corrected": corrected }))
-                .send()
-                .await;
-        }
-    });
+    post_to_server(
+        "/api/dictionary/learn",
+        serde_json::json!({ "raw": raw, "corrected": corrected }),
+    );
 }
 
 #[tauri::command]
 async fn memory_ingest_dictation(text: String) -> Result<(), String> {
+    // Take the metadata even when the text is too short, so it can never
+    // leak into the next dictation's row.
+    let meta = DICTATION_META.lock().ok().and_then(|mut m| m.take());
     if text.trim().len() < 25 {
         return Ok(());
     }
-    let cfg = remote::load_config();
-    let url = format!("{}/api/memory/ingest", cfg.url.trim_end_matches('/'));
-    tauri::async_runtime::spawn(async move {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build();
-        if let Ok(client) = client {
-            let _ = client
-                .post(&url)
-                .json(&serde_json::json!({ "text": text, "kind": "dictation" }))
-                .send()
-                .await;
+    let target_app = DICTATION_TARGET_APP.lock().ok().and_then(|t| t.clone());
+    let mut body = serde_json::json!({ "text": text, "kind": "dictation" });
+    if let Some(meta) = meta {
+        body["occurred_at"] = serde_json::json!(meta.started_at);
+        if let Some(d) = meta.duration_sec.filter(|d| *d > 0.0) {
+            body["duration_sec"] = serde_json::json!((d * 100.0).round() / 100.0);
         }
-    });
+    }
+    if let Some(app) = target_app {
+        body["target_app"] = serde_json::json!(app);
+    }
+    post_to_server("/api/memory/ingest", body);
     Ok(())
 }
 
@@ -1744,12 +1790,12 @@ fn dbg_log(msg: String) {
 /// frontend calls this when dictation finishes. The overlay does not steal focus, so
 /// the target app receives the paste.
 #[tauri::command]
-fn insert_text(text: String) -> Result<(), String> {
+fn insert_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
     let target = DICTATION_TARGET_APP
         .lock()
         .ok()
         .and_then(|t| t.clone());
-    inject::insert_text(&text, target.as_deref())?;
+    inject::insert_text(&app, &text, target.as_deref())?;
     // Passive learning: watch the field the text landed in, and learn from the
     // user's in-place edits without any extra click.
     #[cfg(target_os = "macos")]

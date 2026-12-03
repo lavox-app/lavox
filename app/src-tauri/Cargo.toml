@@ -50,7 +50,8 @@ arboard = { version = "3", default-features = false }
 core-graphics = "0.25"
 core-foundation = "0.10"
 # Notch detection (NSScreen.safeAreaInsets / auxiliaryTopLeftArea)
+# NSPasteboard*: receipt-sequenced paste (inject/paste_tx.rs)
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSArray"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen", "NSPasteboard", "NSPasteboardItem"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSArray", "NSEnumerator", "NSString", "NSData"] }
 
