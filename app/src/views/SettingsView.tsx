@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Settings as SettingsIcon, Calendar, Mic, Sparkles, Globe } from "lucide-react";
+import { Settings as SettingsIcon, Calendar, Mic, Sparkles, Globe, Monitor } from "lucide-react";
 // NOTE: t() keys are Hungarian source strings (gettext-style, see lib/i18n.ts).
 // Keep them byte-identical; the English UI copy lives in lib/i18n-en.ts.
 import { t, getUiLang, setUiLang, type UiLang } from "../lib/i18n";
@@ -27,6 +27,8 @@ export function SettingsView({ modelPath, mics }: Props) {
   // refresh token lives there, and the poller refreshes on its own.
   const [cal, setCal] = useState<CalendarStatus>({ configured: false, connected: false, email: null });
   const [autoRecord, setAutoRecord] = useState(loadAutoRecord);
+  // Screen video for meetings: OFF by default (~0.6 GB per meeting, only replay uses it).
+  const [meetingVideo, setMeetingVideo] = useState(false);
   // Voice learning (harvest): ON by default; the toggle disables profile building.
   const [harvestOn, setHarvestOn] = useState(() => localStorage.getItem("lavox-harvest") !== "false");
   const [loggingIn, setLoggingIn] = useState(false);
@@ -82,6 +84,7 @@ export function SettingsView({ modelPath, mics }: Props) {
     getHotkey().then(setHotkeyState);
     // Auto-record's initial value from the BACKEND (persistent, survives a reinstall).
     invoke<boolean>("get_auto_record").then(setAutoRecord).catch(() => {});
+    invoke<boolean>("get_meeting_video").then(setMeetingVideo).catch(() => {});
     // Poll the Meet extension's connection status (so the user can see it's alive).
     const pollBridge = () =>
       invoke<{ lastEventMs: number; lastEventKind: string }>("get_bridge_status")
@@ -142,6 +145,12 @@ export function SettingsView({ modelPath, mics }: Props) {
     const next = !autoRecord;
     setAutoRecord(next);
     saveAutoRecord(next);
+  };
+
+  const toggleMeetingVideo = () => {
+    const next = !meetingVideo;
+    setMeetingVideo(next);
+    invoke("set_meeting_video", { enabled: next }).catch(() => setMeetingVideo(!next));
   };
 
   return (
@@ -226,6 +235,23 @@ export function SettingsView({ modelPath, mics }: Props) {
         {autoRecord
           ? t("A meeting indulásánál automatikusan elindul a mikrofon rögzítés.")
           : t("Értesítés érkezik meeting előtt — manuálisan indíthatod a rögzítést.")}
+      </p>
+
+      {/* --- Meeting screen video toggle --- */}
+      <div className="setting-row" style={{ marginTop: 12 }}>
+        <div className="setting-info">
+          <Monitor size={16} strokeWidth={1.75} style={{ marginRight: 6, opacity: 0.6 }} />
+          <span>{t("Képernyővideó rögzítése meetingeknél")}</span>
+        </div>
+        <label className="toggle">
+          <input type="checkbox" checked={meetingVideo} onChange={toggleMeetingVideo} />
+          <span className="toggle-slider" />
+        </label>
+      </div>
+      <p className="setting-hint">
+        {meetingVideo
+          ? t("A meeting képernyője is rögzül (kb. 0,6 GB meetingenként), a dashboardon visszanézhető.")
+          : t("Csak a hang rögzül, ebből készül az átirat. A bár Videó-gombja továbbra is videót vesz.")}
       </p>
 
       {/* --- Meet extension connection status (diagnostics) --- */}

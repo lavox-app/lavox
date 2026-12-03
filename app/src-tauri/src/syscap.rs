@@ -168,6 +168,8 @@ fn emit(app: &Option<tauri::AppHandle>, state: &str, restarts: u32, detail: &str
 
 /// Starts system-audio capture for a recording and its supervisor thread.
 /// Without the helper, the recording simply continues mic-only (as before).
+/// `with_video`: also record the screen into screen.mov (first segment only;
+/// restarted segments are always audio-only).
 pub(crate) fn start(
     app: Option<tauri::AppHandle>,
     helper: PathBuf,
@@ -175,8 +177,9 @@ pub(crate) fn start(
     rec_dir: PathBuf,
     display: usize,
     started_ms: i64,
+    with_video: bool,
 ) {
-    let running = match spawn_helper(&helper, &rec_dir, 0, display, true) {
+    let running = match spawn_helper(&helper, &rec_dir, 0, display, with_video) {
         Ok(r) => {
             crate::dbg("SYSCAP_STARTED");
             Some(r)

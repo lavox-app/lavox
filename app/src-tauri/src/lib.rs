@@ -366,6 +366,34 @@ fn auto_record_file() -> std::path::PathBuf {
         .join("Library/Application Support/live.plansmart.hangar/auto_record.json")
 }
 
+// ---- MEETING SCREEN-VIDEO SETTING (persistent; default OFF) ----
+// Meetings record audio only unless this is on: the screen.mov is ~0.6 GB per
+// meeting and only the dashboard's replay uses it (transcript and memory are
+// built from the audio tracks). The bar's manual Video recording always
+// records the screen, that is its purpose.
+fn meeting_video_file() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::path::PathBuf::from(home)
+        .join("Library/Application Support/live.plansmart.hangar/meeting_video.json")
+}
+
+#[tauri::command]
+fn get_meeting_video() -> bool {
+    std::fs::read_to_string(meeting_video_file())
+        .ok()
+        .and_then(|s| s.trim().parse::<bool>().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_meeting_video(enabled: bool) -> Result<(), String> {
+    let path = meeting_video_file();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, enabled.to_string()).map_err(|e| e.to_string())
+}
+
 /// The meeting extension's connection status for the Settings panel: whether
 /// the bridge runs (always yes while the app is alive), and when the last
 /// event arrived from the extension.
@@ -486,7 +514,10 @@ fn start_capture_with_kind(app: Option<tauri::AppHandle>, kind: &str) -> Result<
     // mic-only mode, stop reports back what got saved.
     let display_idx = SELECTED_DISPLAY.load(std::sync::atomic::Ordering::Relaxed);
     if let Some(helper) = find_syscap() {
-        syscap::start(app, helper, rec_id, rec_dir, display_idx, started_ms);
+        // Screen video: always for the bar's manual Video recording, for
+        // meetings only when enabled in Settings (default off).
+        let with_video = kind == "video" || get_meeting_video();
+        syscap::start(app, helper, rec_id, rec_dir, display_idx, started_ms, with_video);
     } else {
         dbg("SYSCAP_NOT_FOUND");
     }
@@ -1944,6 +1975,8 @@ pub fn run() {
             calendar_logout,
             set_auto_record,
             get_auto_record,
+            get_meeting_video,
+            set_meeting_video,
             get_calendar_status,
             start_meeting_record,
             start_video_record,

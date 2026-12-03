@@ -170,7 +170,14 @@ fn handle(stream: std::net::TcpStream, app: &tauri::AppHandle) -> std::io::Resul
     // GET /lavox/recordings/<id>/system.wav     → system-audio track
     // POST /lavox/recordings/<id>/imported      → mark as imported
     if method == "GET" && path == "/lavox/recordings" {
-        let list = crate::read_meetings_index();
+        let mut list = crate::read_meetings_index();
+        // A screen.mov deleted to free space (or never recorded) must not be
+        // advertised, otherwise the dashboard requests it and gets a 404.
+        for e in list.iter_mut() {
+            if e.video.as_deref().is_some_and(|v| !std::path::Path::new(v).exists()) {
+                e.video = None;
+            }
+        }
         return respond_json(&mut out, &serde_json::to_string(&list).unwrap_or_else(|_| "[]".into()), cors);
     }
     if let Some(rest) = path.strip_prefix("/lavox/recordings/") {

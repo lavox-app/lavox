@@ -159,6 +159,11 @@ export const EN: Record<string, string> = {
   "A böngészőben fejezd be a bejelentkezést, majd térj vissza ide.":
     "Finish signing in using your browser, then come back here.",
   "Automatikus rögzítés meeting-eknél": "Auto-record meetings",
+  "Képernyővideó rögzítése meetingeknél": "Record screen video in meetings",
+  "A meeting képernyője is rögzül (kb. 0,6 GB meetingenként), a dashboardon visszanézhető.":
+    "The meeting screen is recorded too (about 0.6 GB per meeting) and can be replayed on the dashboard.",
+  "Csak a hang rögzül, ebből készül az átirat. A bár Videó-gombja továbbra is videót vesz.":
+    "Audio only, the transcript is made from it. The bar's Video button still records video.",
   "Automatikus hangtanulás": "Learn voices automatically",
   "Beszélő neve:": "Speaker name:",
   "Kattints az átnevezéshez — a rendszer a hangot is megtanulja":
