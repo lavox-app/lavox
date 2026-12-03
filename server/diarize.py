@@ -29,6 +29,24 @@ SIM_THRESHOLD = float(os.environ.get("DIARIZE_SIM_THRESHOLD", "0.60"))
 CLUSTER_THRESHOLD = float(os.environ.get("DIARIZE_CLUSTER_THRESHOLD", "0.5"))
 # The embedding of segments shorter than this is unreliable → temporal smoothing.
 MIN_CONFIDENT_SEC = 1.0
+# Auto speaker count: two clusters whose centroids are at least this similar
+# are one voice split in two. Measured: same voice 0.73-0.84, different voices
+# at most 0.54 (enrollment data), so 0.65 sits between the two.
+MERGE_SIM = float(os.environ.get("DIARIZE_MERGE_SIM", "0.65"))
+# Auto speaker count: a cluster with less than SMALL_CLUSTER_SEC of speech in
+# all is absorbed into the nearest big cluster if their similarity is at
+# least ABSORB_SIM.
+SMALL_CLUSTER_SEC = 5.0
+ABSORB_SIM = float(os.environ.get("DIARIZE_ABSORB_SIM", "0.50"))
+# A turn (or a short segment) whose own embedding prefers one cluster by at
+# least this margin goes there. Measured on short interjections (0.7-1.6 s):
+# the right speaker led by 0.20-0.36. Segments under RECHECK_MIN_SEC are left
+# to temporal smoothing.
+RECHECK_MARGIN = float(os.environ.get("DIARIZE_RECHECK_MARGIN", "0.15"))
+RECHECK_MIN_SEC = 0.5
+# The voice check of uncertain segments targets short interjections; longer
+# uncertain segments keep the temporal smoothing.
+SHORT_VOICE_MAX_SEC = 3.0
 
 SAMPLE_RATE = 16000
 
@@ -91,6 +109,17 @@ class Diarizer:
             emb = np.array(self._extractor.compute(stream), dtype=np.float32)
         norm = np.linalg.norm(emb)
         return emb / norm if norm > 0 else emb
+
+
+def _safe_embed(diarizer: "Diarizer", samples: np.ndarray) -> np.ndarray | None:
+    """embed() that never takes the whole meeting down: the TitaNet ONNX model
+    rejects some inputs (seen on a real meeting: a broadcast error inside the
+    encoder). Such a piece simply gets no embedding (None)."""
+    try:
+        return diarizer.embed(samples)
+    except Exception as e:  # onnxruntime raises RuntimeError
+        print(f"[diarize] embedding skipped ({len(samples) / SAMPLE_RATE:.1f} s): {str(e)[:120]}")
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -382,20 +411,83 @@ def diarize_and_identify(
             [{"id": "SPEAKER_00", "label": "Speaker 1", "is_me": False}],
         )
 
-    # Cluster centroids from the turns' embeddings (weighted by duration).
-    cluster_embs: dict[int, list[tuple[np.ndarray, float]]] = {}
+    # One embedding per turn (turns under 0.3 s get none: too unreliable).
+    turn_embs: list[np.ndarray | None] = []
     for t in turns:
-        dur = t["end"] - t["start"]
-        if dur < 0.3:
+        if t["end"] - t["start"] < 0.3:
+            turn_embs.append(None)
             continue
         seg = samples[int(t["start"] * SAMPLE_RATE):int(t["end"] * SAMPLE_RATE)]
-        cluster_embs.setdefault(t["cluster"], []).append((diarizer.embed(seg), dur))
-    centroids: dict[int, np.ndarray] = {}
-    for c, pairs in cluster_embs.items():
-        w = np.array([d for _, d in pairs], dtype=np.float32)
-        m = np.average(np.stack([e for e, _ in pairs]), axis=0, weights=w)
-        norm = np.linalg.norm(m)
-        centroids[c] = m / norm if norm > 0 else m
+        turn_embs.append(_safe_embed(diarizer, seg))
+
+    def _centroids() -> dict[int, np.ndarray]:
+        """Cluster centroids from the turn embeddings, weighted by duration."""
+        acc: dict[int, list[tuple[np.ndarray, float]]] = {}
+        for t, e in zip(turns, turn_embs):
+            if e is not None:
+                acc.setdefault(t["cluster"], []).append((e, t["end"] - t["start"]))
+        out: dict[int, np.ndarray] = {}
+        for c, pairs in acc.items():
+            w = np.array([d for _, d in pairs], dtype=np.float32)
+            m = np.average(np.stack([e for e, _ in pairs]), axis=0, weights=w)
+            norm = np.linalg.norm(m)
+            out[c] = m / norm if norm > 0 else m
+        return out
+
+    centroids = _centroids()
+
+    # The segmenter's own clustering makes two kinds of mistakes that our
+    # embeddings can see: it splits one voice into two clusters (auto speaker
+    # count), and it files a short interjection under the neighbouring
+    # speaker. Both are corrected here, before identification.
+    if num_speakers <= 0:
+        while len(centroids) > 1:
+            ids = sorted(centroids)
+            a, b = max(
+                ((x, y) for i, x in enumerate(ids) for y in ids[i + 1:]),
+                key=lambda p: float(centroids[p[0]] @ centroids[p[1]]),
+            )
+            if float(centroids[a] @ centroids[b]) < MERGE_SIM:
+                break
+            for t in turns:
+                if t["cluster"] == b:
+                    t["cluster"] = a
+            centroids = _centroids()
+        # A small cluster (a few seconds in all) is usually a voice split off
+        # because its turns were short, and short turns score lower against
+        # their own speaker (measured 0.59-0.63 vs 0.84+ for long ones).
+        # Absorb it into the nearest big cluster when that is plausible.
+        size: dict[int, float] = {}
+        for t in turns:
+            size[t["cluster"]] = size.get(t["cluster"], 0.0) + (t["end"] - t["start"])
+        big = [c for c in centroids if size.get(c, 0.0) >= SMALL_CLUSTER_SEC]
+        absorbed = False
+        for c in [c for c in centroids if size.get(c, 0.0) < SMALL_CLUSTER_SEC]:
+            if not big:
+                break
+            k = max(big, key=lambda k: float(centroids[c] @ centroids[k]))
+            if float(centroids[c] @ centroids[k]) >= ABSORB_SIM:
+                for t in turns:
+                    if t["cluster"] == c:
+                        t["cluster"] = k
+                absorbed = True
+        if absorbed:
+            centroids = _centroids()
+    if len(centroids) > 1:
+        moved = False
+        for t, e in zip(turns, turn_embs):
+            if e is None or t["end"] - t["start"] < RECHECK_MIN_SEC or t["cluster"] not in centroids:
+                continue
+            own = float(e @ centroids[t["cluster"]])
+            other_c, other_sim = max(
+                ((c, float(e @ v)) for c, v in centroids.items() if c != t["cluster"]),
+                key=lambda kv: kv[1],
+            )
+            if other_sim - own >= RECHECK_MARGIN:
+                t["cluster"] = other_c
+                moved = True
+        if moved:
+            centroids = _centroids()
 
     # Identification against enrollment profiles (cosine; the vectors are normalized).
     profiles = load_profiles(workspace)
@@ -470,10 +562,29 @@ def diarize_and_identify(
             confident = False
         out_segments.append(dict(s, _cluster=best_c, _confident=confident))
 
-    # Temporal smoothing: short/uncertain segment → neighbouring dominant speaker.
+    # Short/uncertain segment → its own voice when that is unambiguous, else
+    # temporal smoothing to the neighbouring dominant speaker. The voice comes
+    # first because a short segment between two turns of one speaker is
+    # typically the OTHER person's interjection ("Igen.", "Értem."), which
+    # smoothing alone would hand to the surrounding speaker. Mini clusters
+    # (<2 s, no enrollment match) are not candidates, otherwise a lone
+    # interjection would simply find its own cluster again.
+    solid = {
+        c: v for c, v in centroids.items()
+        if total_dur.get(c, 0.0) >= 2.0 or cluster_speaker[c]["similarity"] is not None
+    }
     for i, s in enumerate(out_segments):
         if s["_confident"]:
             continue
+        dur = s["end"] - s["start"]
+        e = None
+        if len(solid) > 1 and RECHECK_MIN_SEC <= dur <= SHORT_VOICE_MAX_SEC:
+            e = _safe_embed(diarizer, samples[int(s["start"] * SAMPLE_RATE):int(s["end"] * SAMPLE_RATE)])
+        if e is not None:
+            ranked = sorted(((float(e @ v), c) for c, v in solid.items()), reverse=True)
+            if ranked[0][0] - ranked[1][0] >= RECHECK_MARGIN:
+                s["_cluster"] = ranked[0][1]
+                continue
         prev_c = next((out_segments[j] for j in range(i - 1, -1, -1) if out_segments[j]["_confident"]), None)
         next_c = next((out_segments[j] for j in range(i + 1, len(out_segments)) if out_segments[j]["_confident"]), None)
         if prev_c is None and next_c is None:
@@ -498,7 +609,16 @@ def diarize_and_identify(
         if spk["id"] not in [u["id"] for u in used]:
             used.append(spk)
         final_segments.append(
-            {"start": s["start"], "end": s["end"], "text": s["text"], "speaker": spk["id"]}
+            {
+                "start": s["start"],
+                "end": s["end"],
+                "text": s["text"],
+                "speaker": spk["id"],
+                # False = short/low-overlap segment whose speaker was inferred
+                # by temporal smoothing, not measured. Consumers (memory,
+                # agents) should treat such an attribution as a guess.
+                "speaker_confident": bool(s["_confident"]),
+            }
         )
     speakers = [{"id": u["id"], "label": u["label"], "is_me": u["is_me"]} for u in used]
     return final_segments, speakers

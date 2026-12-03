@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS ingest_jobs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   recording   TEXT NOT NULL,               -- JSON of the recording dict
   segments    TEXT NOT NULL,               -- JSON list of transcript segments
-  status      TEXT NOT NULL DEFAULT 'pending',  -- pending | done | failed
+  status      TEXT NOT NULL DEFAULT 'pending',  -- pending | processing | done | failed
   attempts    INTEGER NOT NULL DEFAULT 0,
   last_error  TEXT,
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
@@ -448,12 +448,38 @@ def enqueue_ingest(
     return int(cur.lastrowid)
 
 
+# A job left in 'processing' longer than this was orphaned by a crash or a
+# restart (a real ingest, LLM extraction included, finishes well within it).
+STALE_PROCESSING_MINUTES = 15
+
+
+def _recover_stale_ingests(db: sqlite3.Connection) -> int:
+    """Hand orphaned 'processing' jobs back to the queue (or fail them when
+    their attempts are used up). Fresh 'processing' rows are left alone: they
+    belong to a drain that is still running."""
+    cur = db.execute(
+        "UPDATE ingest_jobs SET "
+        "status = CASE WHEN attempts >= ? THEN 'failed' ELSE 'pending' END, "
+        "last_error = 'orphaned in processing (crash or restart)', "
+        "updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') "
+        "WHERE status='processing' AND "
+        "updated_at < strftime('%Y-%m-%dT%H:%M:%SZ','now', ?)",
+        (MAX_INGEST_ATTEMPTS, f"-{STALE_PROCESSING_MINUTES} minutes"),
+    )
+    db.commit()
+    return cur.rowcount
+
+
 def run_pending_ingests(db: sqlite3.Connection) -> dict[str, Any]:
     """Drain the ingest queue. Safe to call from multiple places: each job is
-    claimed with a conditional UPDATE, and ingest_recording() itself is
-    idempotent per recording id. Jobs that keep failing stop after
+    claimed by moving it pending → processing with a conditional UPDATE, so
+    two concurrent drains can never take the same job. ingest_recording() is
+    also idempotent per recording id. Jobs that keep failing stop after
     MAX_INGEST_ATTEMPTS and keep their last_error for diagnosis."""
     done, failed = 0, 0
+    recovered = _recover_stale_ingests(db)
+    if recovered:
+        print(f"[memory] recovered {recovered} orphaned ingest job(s)")
     while True:
         row = db.execute(
             "SELECT id FROM ingest_jobs WHERE status='pending' AND attempts < ? "
@@ -463,7 +489,7 @@ def run_pending_ingests(db: sqlite3.Connection) -> dict[str, Any]:
             break
         job_id = row[0]
         claimed = db.execute(
-            "UPDATE ingest_jobs SET attempts = attempts + 1, "
+            "UPDATE ingest_jobs SET status='processing', attempts = attempts + 1, "
             "updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') "
             "WHERE id=? AND status='pending'", (job_id,)
         )

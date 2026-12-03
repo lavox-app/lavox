@@ -189,6 +189,15 @@ pub fn transcribe_wav(
     // context, otherwise the model tends to roll the previous closing
     // phrase ("köszönöm") forward.
     params.set_no_context(true);
+    // Stricter decoder thresholds against hallucinated tails ("Thank you for
+    // watching", "Köszönöm a figyelmet"…) on mostly-silent windows. whisper.cpp
+    // defaults are 2.4 / -1.0. Values from OpenWhispr (MIT, whisperServer.js,
+    // issue #1458): hallucinated-tail rate 2.25% → 0.06% over 4,814 dictations.
+    // Caveat: a higher entropy threshold sends more windows into the
+    // temperature-fallback re-decode; with beam search 5 that can cost latency,
+    // so compare TRANSCRIBED timings in /tmp/lavox-ptt.log before/after.
+    params.set_entropy_thold(2.8);
+    params.set_logprob_thold(-1.25);
     // Personal dictionary → vocabulary biasing. Dictations are short (<30 s),
     // so the whole utterance sits in the first window where the prompt applies.
     let dict = crate::dictionary::load();

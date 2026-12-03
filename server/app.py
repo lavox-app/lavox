@@ -1105,6 +1105,8 @@ class MemoryIngestBody(BaseModel):
     title: str | None = None
     id: str | None = None
     occurred_at: str | None = None
+    duration_sec: float | None = None  # length of the recorded audio
+    target_app: str | None = None      # bundle id the text was dictated into
 
 
 @app.post("/api/memory/ingest")
@@ -1129,13 +1131,21 @@ def memory_ingest(
         return JSONResponse({"skipped": "dictation too short"})
     from datetime import datetime as _dt, timezone as _tz
     now = _dt.now(_tz.utc)
-    rid = body.id or f"dict_{now.strftime('%Y%m%d_%H%M%S')}"
+    # Timestamp + random suffix: with a timestamp alone two concurrent
+    # dictations could share an id (seen even at millisecond precision) and the
+    # second one was silently dropped as "already ingested".
+    import secrets as _secrets
+    rid = body.id or f"dict_{now.strftime('%Y%m%d_%H%M%S_%f')[:-3]}_{_secrets.token_hex(3)}"
+    meta: dict = {"source": "dictation_hook"}
+    if body.target_app:
+        meta["target_app"] = body.target_app
     rec = {
         "id": rid,
         "kind": body.kind or "dictation",
         "title": body.title or (text[:60] + ("…" if len(text) > 60 else "")),
         "occurred_at": body.occurred_at or now.isoformat(timespec="seconds"),
-        "meta": {"source": "dictation_hook"},
+        "duration_sec": body.duration_sec if body.duration_sec and body.duration_sec > 0 else None,
+        "meta": meta,
     }
     job = _memory_enqueue_ingest(rec, [{"text": text}])
     background_tasks.add_task(_memory_drain_ingests)
