@@ -4,6 +4,8 @@
 <dict>
     <key>NSMicrophoneUsageDescription</key>
     <string>A Lavox Hub a mikrofonodat használja a meetingek, hangjegyzetek és diktálás rögzítéséhez.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>A Lavox Hub a meetingek többi résztvevőjének hangját rögzíti (rendszerhang), hogy az átirat teljes legyen.</string>
     <key>NSCameraUsageDescription</key>
     <string>A Lavox a kamerát a videó-felvétel arc-buborékjához (PiP) használja.</string>
     <key>NSAppleEventsUsageDescription</key>

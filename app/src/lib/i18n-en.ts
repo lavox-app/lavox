@@ -160,6 +160,11 @@ export const EN: Record<string, string> = {
     "Finish signing in using your browser, then come back here.",
   "Automatikus rögzítés meeting-eknél": "Auto-record meetings",
   "Képernyővideó rögzítése meetingeknél": "Record screen video in meetings",
+  "Meeting felismerése a mikrofonhasználatból": "Detect meetings from microphone use",
+  "Ha a Teams, a Zoom, a Meet vagy más hívás (app vagy böngésző) használja a mikrofont, a felvétel elindul vagy felajánlja, a hívás végén pedig ment.":
+    "When Teams, Zoom, Meet or another call (app or browser) uses the microphone, recording starts or is offered, and is saved when the call ends.",
+  "Csak a naptár, a Meet-bővítmény vagy a bár gombja indít felvételt.":
+    "Only the calendar, the Meet extension or the bar's button starts a recording.",
   "A meeting képernyője is rögzül (kb. 0,6 GB meetingenként), a dashboardon visszanézhető.":
     "The meeting screen is recorded too (about 0.6 GB per meeting) and can be replayed on the dashboard.",
   "Csak a hang rögzül, ebből készül az átirat. A bár Videó-gombja továbbra is videót vesz.":

@@ -19,6 +19,38 @@ pub struct UpcomingMeeting {
     pub end: String,
     pub seconds_until: i64,
     pub duration_minutes: i64,
+    /// Video-call link (Meet / Teams / Zoom / Webex) on the event.
+    #[serde(default)]
+    pub online: bool,
+    /// Number of attendees (0 = a personal block without guests).
+    #[serde(default)]
+    pub attendees: usize,
+    #[serde(default)]
+    pub end_unix: i64,
+}
+
+impl UpcomingMeeting {
+    /// Only events that look like meetings may start a recording: a video-call
+    /// link, or at least one other attendee. Personal blocks ("Focus",
+    /// "Lunch") never do.
+    pub fn looks_like_meeting(&self) -> bool {
+        self.online || self.attendees >= 2
+    }
+}
+
+fn has_call_link(item: &serde_json::Value) -> bool {
+    if item.get("hangoutLink").and_then(|v| v.as_str()).is_some() || item.get("conferenceData").is_some() {
+        return true;
+    }
+    let text = format!(
+        "{} {}",
+        item["location"].as_str().unwrap_or(""),
+        item["description"].as_str().unwrap_or("")
+    )
+    .to_lowercase();
+    ["teams.microsoft.com", "teams.live.com", "zoom.us/", "meet.google.com", "webex.com"]
+        .iter()
+        .any(|d| text.contains(d))
 }
 
 pub struct CalendarState {
@@ -93,6 +125,9 @@ pub async fn check_upcoming(token: &str) -> Result<Vec<UpcomingMeeting>, String>
                 end: end_str.to_string(),
                 seconds_until: diff.num_seconds(),
                 duration_minutes: dur.num_minutes(),
+                online: has_call_link(item),
+                attendees: item["attendees"].as_array().map_or(0, |a| a.len()),
+                end_unix: end.timestamp(),
             })
         })
         .collect();
@@ -157,8 +192,6 @@ pub fn start_polling(app: tauri::AppHandle, state: SharedCalendarState) {
         loop {
             interval.tick().await;
 
-            let auto_record = { state.lock().await.auto_record };
-
             // The token comes from gauth: if expired, it refreshes ITSELF with
             // the refresh token. (Previously only the in-memory, 1-hour GIS
             // token lived here, after expiry the poller stopped silently.)
@@ -177,6 +210,14 @@ pub fn start_polling(app: tauri::AppHandle, state: SharedCalendarState) {
 
             match check_upcoming(&token).await {
                 Ok(meetings) => {
+                    // The event running now names a mic-detected meeting.
+                    let now_unix = Utc::now().timestamp();
+                    if let Some(cur) = meetings
+                        .iter()
+                        .find(|m| m.seconds_until <= 90 && m.end_unix > now_unix && m.looks_like_meeting())
+                    {
+                        crate::meetwatch::set_current_event(&cur.title, cur.end_unix);
+                    }
                     for meeting in meetings {
                         if meeting.seconds_until > 90 || meeting.seconds_until < -60 {
                             continue;
@@ -201,8 +242,22 @@ pub fn start_polling(app: tauri::AppHandle, state: SharedCalendarState) {
                         use tauri::Emitter;
                         let _ = app.emit("meeting-starting", &meeting);
 
-                        if auto_record {
-                            let _ = app.emit("auto-record-start", &meeting);
+                        // Recording goes through the bar (always running), the
+                        // same path as the Meet extension: auto-record on →
+                        // starts, off → offers to. (Previously "auto-record-start"
+                        // was only heard while the Settings view was open, and
+                        // the backend's auto_record flag stayed false until then.)
+                        if meeting.looks_like_meeting() {
+                            crate::meetwatch::calendar_session_started();
+                            let _ = app.emit(
+                                "meet-joined",
+                                serde_json::json!({
+                                    "meetCode": "",
+                                    "title": meeting.title,
+                                    "participants": [],
+                                    "source": "calendar",
+                                }),
+                            );
                         }
                     }
                 }

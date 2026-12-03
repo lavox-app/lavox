@@ -8,6 +8,7 @@ mod gauth;
 mod dictionary;
 mod hotkey;
 mod inject;
+mod meetwatch;
 mod notch;
 mod model;
 mod recorder;
@@ -30,6 +31,11 @@ static ACTIVE_RECORD_KIND: StdMutex<Option<String>> = StdMutex::new(None);
 // Unix ms timestamp of when recording started, needed at stop to align the
 // Meet CC captions (bridge buffer) to relative time.
 static ACTIVE_RECORD_STARTED_MS: StdMutex<Option<i64>> = StdMutex::new(None);
+
+/// Whether any recording (meeting / video) is running, for meeting detection.
+pub(crate) fn recording_active() -> bool {
+    ACTIVE_RECORDING.lock().map(|g| g.is_some()).unwrap_or(false)
+}
 // Microphone chosen by the bar's mic picker (None = default).
 static SELECTED_MIC: StdMutex<Option<String>> = StdMutex::new(None);
 // Display index chosen by the bar's screen picker (0 = first/main).
@@ -434,6 +440,31 @@ fn get_meeting_video() -> bool {
 #[tauri::command]
 fn set_meeting_video(enabled: bool) -> Result<(), String> {
     let path = meeting_video_file();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, enabled.to_string()).map_err(|e| e.to_string())
+}
+
+/// Meeting detection from microphone use (Teams / Zoom / Meet, app or web).
+/// Default ON; with auto-record off it only offers to record.
+fn meeting_detect_file() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    std::path::PathBuf::from(home)
+        .join("Library/Application Support/live.plansmart.hangar/meeting_detect.json")
+}
+
+#[tauri::command]
+fn get_meeting_detect() -> bool {
+    std::fs::read_to_string(meeting_detect_file())
+        .ok()
+        .and_then(|s| s.trim().parse::<bool>().ok())
+        .unwrap_or(true)
+}
+
+#[tauri::command]
+fn set_meeting_detect(enabled: bool) -> Result<(), String> {
+    let path = meeting_detect_file();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -1924,6 +1955,22 @@ pub fn run() {
             position_pill(&overlay, PILL_LINE_W, PILL_LINE_H);
             // M4: start the calendar poller in the background.
             calendar::start_polling(app.handle().clone(), cal_state.clone());
+            if let Some(helper) = find_syscap() {
+                // Meeting detection from microphone use (any platform).
+                meetwatch::start(app.handle().clone(), helper.clone());
+                syscap::start_selftest_watcher(helper.clone());
+                // System-audio permission for the Core Audio tap: asked once
+                // here at startup, so the prompt never lands mid-meeting.
+                std::thread::spawn(move || {
+                    let out = std::process::Command::new(&helper)
+                        .arg("--tcc-request")
+                        .stdin(std::process::Stdio::null())
+                        .output();
+                    if let Ok(o) = out {
+                        dbg(&format!("SYSCAP_TCC {}", String::from_utf8_lossy(&o.stdout).trim()));
+                    }
+                });
+            }
             // Cloud pairing: start the heartbeat loop in the background. It silently
             // skips itself while there is no device token (self-hosted mode).
             remote::start_heartbeat_loop();
@@ -2023,6 +2070,8 @@ pub fn run() {
             get_auto_record,
             get_meeting_video,
             set_meeting_video,
+            get_meeting_detect,
+            set_meeting_detect,
             get_calendar_status,
             start_meeting_record,
             start_video_record,

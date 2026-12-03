@@ -615,3 +615,52 @@ mod tests {
         assert!(assemble(&segs, &p).unwrap().is_none());
     }
 }
+
+/// Diagnostics without creating a meeting: creating the flag file
+/// `~/Library/Application Support/live.plansmart.hangar/syscap_selftest`
+/// makes the app run the helper for 8 s into `$TMPDIR/lavox-syscap-selftest.wav`
+/// (stderr + stdout in `lavox-syscap-selftest.log` next to it). The helper runs
+/// as the app's child, so it is tested with the app's own permissions.
+/// Nothing is transcribed or stored in the memory.
+pub(crate) fn start_selftest_watcher(helper: PathBuf) {
+    std::thread::spawn(move || {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let flag = PathBuf::from(home)
+            .join("Library/Application Support/live.plansmart.hangar/syscap_selftest");
+        loop {
+            std::thread::sleep(Duration::from_secs(3));
+            if !flag.exists() {
+                continue;
+            }
+            let args = std::fs::read_to_string(&flag).unwrap_or_default();
+            let _ = std::fs::remove_file(&flag);
+            let out = std::env::temp_dir().join("lavox-syscap-selftest.wav");
+            let log = std::env::temp_dir().join("lavox-syscap-selftest.log");
+            let _ = std::fs::remove_file(&out);
+            let Ok(log_file) = std::fs::File::create(&log) else { continue };
+            let mut cmd = Command::new(&helper);
+            cmd.arg(&out);
+            for a in args.split_whitespace() {
+                cmd.arg(a); // e.g. "--engine sck" to compare engines
+            }
+            let child = cmd
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::from(log_file))
+                .spawn();
+            let Ok(mut child) = child else { continue };
+            let stdout = child.stdout.take();
+            std::thread::sleep(Duration::from_secs(8));
+            drop(child.stdin.take()); // stdin EOF = stop
+            let _ = child.wait();
+            if let Some(o) = stdout {
+                let lines: Vec<String> = BufReader::new(o).lines().map_while(Result::ok).collect();
+                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&log) {
+                    use std::io::Write;
+                    let _ = writeln!(f, "STDOUT: {}", lines.join(" | "));
+                }
+            }
+            crate::dbg("SYSCAP_SELFTEST done");
+        }
+    });
+}

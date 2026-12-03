@@ -29,6 +29,7 @@ export function SettingsView({ modelPath, mics }: Props) {
   const [autoRecord, setAutoRecord] = useState(loadAutoRecord);
   // Screen video for meetings: OFF by default (~0.6 GB per meeting, only replay uses it).
   const [meetingVideo, setMeetingVideo] = useState(false);
+  const [meetingDetect, setMeetingDetect] = useState(true);
   // Voice learning (harvest): ON by default; the toggle disables profile building.
   const [harvestOn, setHarvestOn] = useState(() => localStorage.getItem("lavox-harvest") !== "false");
   const [loggingIn, setLoggingIn] = useState(false);
@@ -85,6 +86,7 @@ export function SettingsView({ modelPath, mics }: Props) {
     // Auto-record's initial value from the BACKEND (persistent, survives a reinstall).
     invoke<boolean>("get_auto_record").then(setAutoRecord).catch(() => {});
     invoke<boolean>("get_meeting_video").then(setMeetingVideo).catch(() => {});
+    invoke<boolean>("get_meeting_detect").then(setMeetingDetect).catch(() => {});
     // Poll the Meet extension's connection status (so the user can see it's alive).
     const pollBridge = () =>
       invoke<{ lastEventMs: number; lastEventKind: string }>("get_bridge_status")
@@ -145,6 +147,12 @@ export function SettingsView({ modelPath, mics }: Props) {
     const next = !autoRecord;
     setAutoRecord(next);
     saveAutoRecord(next);
+  };
+
+  const toggleMeetingDetect = () => {
+    const next = !meetingDetect;
+    setMeetingDetect(next);
+    invoke("set_meeting_detect", { enabled: next }).catch(() => setMeetingDetect(!next));
   };
 
   const toggleMeetingVideo = () => {
@@ -252,6 +260,23 @@ export function SettingsView({ modelPath, mics }: Props) {
         {meetingVideo
           ? t("A meeting képernyője is rögzül (kb. 0,6 GB meetingenként), a dashboardon visszanézhető.")
           : t("Csak a hang rögzül, ebből készül az átirat. A bár Videó-gombja továbbra is videót vesz.")}
+      </p>
+
+      {/* --- Meeting detection from microphone use (Teams / Zoom / Meet, app or web) --- */}
+      <div className="setting-row" style={{ marginTop: 12 }}>
+        <div className="setting-info">
+          <Mic size={16} strokeWidth={1.75} style={{ marginRight: 6, opacity: 0.6 }} />
+          <span>{t("Meeting felismerése a mikrofonhasználatból")}</span>
+        </div>
+        <label className="toggle">
+          <input type="checkbox" checked={meetingDetect} onChange={toggleMeetingDetect} />
+          <span className="toggle-slider" />
+        </label>
+      </div>
+      <p className="setting-hint">
+        {meetingDetect
+          ? t("Ha a Teams, a Zoom, a Meet vagy más hívás (app vagy böngésző) használja a mikrofont, a felvétel elindul vagy felajánlja, a hívás végén pedig ment.")
+          : t("Csak a naptár, a Meet-bővítmény vagy a bár gombja indít felvételt.")}
       </p>
 
       {/* --- Meet extension connection status (diagnostics) --- */}
