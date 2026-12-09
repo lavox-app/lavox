@@ -670,11 +670,14 @@
   /* A window körül van átlátszó hely az árnyéknak/glow-nak + a lefelé nyíló
      menünek (lásd SIZES) — ezért a pill kicsit lejjebb ül a window tetejétől. */
   margin-top: 12px;
-  /* iOS LIQUID GLASS — áttetsző FÜSTÜVEG: neutrális, erős blur (átlátszik a
-     háttér lágyan), vékony finom fény-perem, NEM erős glow. Fehér/vivid tartalom. */
-  background: rgba(44, 48, 58, 0.46);
-  -webkit-backdrop-filter: blur(48px) saturate(160%);
-  backdrop-filter: blur(48px) saturate(160%);
+  /* FÜSTÜVEG, egyenletes kinézettel. A tint adja a színt (72%), a háttér csak
+     28%-ban látszik át → sötét és világos ablak fölött is ugyanolyan a sáv.
+     A blur sugara (16px) kisebb, mint a csukott üveg magassága (~38px): 48px-nél
+     a blur főleg az üvegen kívüli területből számolt, így a sáv nyitáskor
+     ugrásszerűen kifakult (mért: +16 fényerő; 16px + 72% tinttel: +2,7). */
+  background: rgba(30, 33, 40, 0.72);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(160%);
   color: #fff; /* fehér tartalom — kiütközik a füstüvegen (mint iOS) */
   display: flex;
   flex-direction: column;
