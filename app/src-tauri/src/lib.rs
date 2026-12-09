@@ -946,30 +946,101 @@ async fn remote_transcribe_meeting(
             None
         }
     };
-    let result = remote::transcribe_diarized(
-        &cfg,
-        &audio_arg,
-        &rec_id,
-        &entry.created_at,
-        Some(entry.title.clone()).filter(|t| !t.is_empty()),
-        &lang,
-        num_speakers.unwrap_or(-1),
-        captions_path.as_deref(),
-        mic_arg.as_deref(),
-        harvest.unwrap_or(true),
-        candidate_names.as_deref(),
-    )
-    .await?;
+    // Upload lossless FLAC copies (half the size: long meetings stay under the
+    // server's upload limit); the WAV itself if encoding fails.
+    let (audio_up, mic_up) = {
+        let (a, m) = (audio_arg.clone(), mic_arg.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            let a_up = remote::encode_flac(&a).unwrap_or(a);
+            let m_up = m.map(|m| remote::encode_flac(&m).unwrap_or(m));
+            (a_up, m_up)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
+    let upload_bytes: u64 = [Some(&audio_up), mic_up.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    let rec_log = |msg: &str| transcribe_log(&rec_dir, msg);
+    rec_log(&format!(
+        "upload {} + {} ({} MB), meeting {:.0} s, timeout {} s",
+        audio_up,
+        mic_up.as_deref().unwrap_or("-"),
+        upload_bytes >> 20,
+        entry.duration_sec,
+        remote::meeting_timeout(entry.duration_sec).as_secs()
+    ));
+
+    // Transient failures (server restarting, its disk full, a dropped
+    // connection) are retried after 5 and 20 minutes instead of losing the
+    // transcript; a failure used to need a manual retry nobody knew about.
+    const RETRY_DELAYS: [u64; 3] = [0, 5 * 60, 20 * 60];
+    let mut outcome: Result<CaptureResult, String> = Err("not attempted".into());
+    for (attempt, delay) in RETRY_DELAYS.iter().enumerate() {
+        if *delay > 0 {
+            rec_log(&format!("retry #{attempt} in {delay} s"));
+            tokio::time::sleep(std::time::Duration::from_secs(*delay)).await;
+        }
+        // The server buffers the upload and writes a temp copy of each track:
+        // without the room for it the upload dies mid-way (2026-12-04).
+        let need = upload_bytes * 3 + (1u64 << 30);
+        if let Some(free) = remote::free_bytes(&rec_dir.to_string_lossy()) {
+            if free < need {
+                outcome = Err(format!(
+                    "disk: only {} MB free on the disk, the upload needs {} MB",
+                    free >> 20,
+                    need >> 20
+                ));
+                rec_log(outcome.as_ref().err().map(String::as_str).unwrap_or(""));
+                continue;
+            }
+        }
+        outcome = remote::transcribe_diarized(
+            &cfg,
+            &audio_up,
+            &rec_id,
+            &entry.created_at,
+            Some(entry.title.clone()).filter(|t| !t.is_empty()),
+            &lang,
+            num_speakers.unwrap_or(-1),
+            captions_path.as_deref(),
+            mic_up.as_deref(),
+            harvest.unwrap_or(true),
+            candidate_names.as_deref(),
+            entry.duration_sec,
+        )
+        .await;
+        match &outcome {
+            Ok(r) => {
+                rec_log(&format!("ok: {} segments, {} speakers", r.segments.len(), r.speakers.len()));
+                break;
+            }
+            Err(e) => {
+                rec_log(&format!("error: {e}"));
+                if !remote::is_retryable(e) {
+                    break;
+                }
+            }
+        }
+    }
+    // The FLAC copies are only for the upload (re-made on a retry).
+    for p in [Some(&audio_up), mic_up.as_ref()].into_iter().flatten() {
+        if p.ends_with(".flac") {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    let mut result = outcome?;
 
     // Delete the upload copies (mixed_16k.wav stays for playback) and point
     // the playback reference at the MIXED file, otherwise media.audio_path
-    // would point at the just-deleted system_16k.wav.
-    let mut result = result;
+    // would point at an upload copy that no longer exists.
     if two_track {
         let _ = std::fs::remove_file(&mic16_path);
         let _ = std::fs::remove_file(&sys16_path);
-        result.media.audio_path = mixed_path.clone();
     }
+    result.media.audio_path = mixed_path.clone();
 
     // capture.json is the ONLY persistent copy of the finished transcript, if
     // this write fails silently, the UI reports "transcript ready" but
@@ -1809,6 +1880,21 @@ pub(crate) fn dbg(msg: &str) {
             .unwrap_or(0);
         let _ = writeln!(f, "{ms} {msg}");
     }
+}
+
+/// The transcription history of one recording (uploads, errors, retries) in
+/// its own folder, next to syscap.log: the Hub has no other persistent log,
+/// so a lost transcript used to leave no trace on the Mac.
+pub(crate) fn transcribe_log(rec_dir: &std::path::Path, msg: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(rec_dir.join("transcribe.log"))
+    {
+        let _ = writeln!(f, "{} {msg}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    }
+    dbg(&format!("TRANSCRIBE {} {msg}", rec_dir.display()));
 }
 
 /// The frontend logs pipeline steps with this (start/stop/transcription/paste).

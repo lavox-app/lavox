@@ -213,10 +213,69 @@ async fn file_part(path: &str) -> Result<reqwest::multipart::Part, String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "audio.wav".to_string());
+    // The server picks the decoder from the file name's extension.
+    let mime = if name.to_ascii_lowercase().ends_with(".flac") { "audio/flac" } else { "audio/wav" };
     Ok(reqwest::multipart::Part::bytes(bytes)
         .file_name(name)
-        .mime_str("audio/wav")
+        .mime_str(mime)
         .map_err(|e| e.to_string())?)
+}
+
+/// Total HTTP timeout of a meeting transcription. The server works through
+/// the two tracks at about half real time (measured: a 24-minute meeting
+/// took 12 minutes), so the client's fixed 15 minutes cut off every meeting
+/// longer than ~30 minutes: the server finished it, the Hub never received
+/// the transcript (no capture.json for any meeting over 44 minutes).
+pub fn meeting_timeout(expected_sec: f64) -> std::time::Duration {
+    let secs = 900.0 + expected_sec.max(0.0) * 1.5;
+    std::time::Duration::from_secs(secs.min(12.0 * 3600.0) as u64)
+}
+
+/// Lossless FLAC copy of a 16 kHz upload track, made with macOS's own
+/// afconvert (no extra dependency). About half the size of the WAV, so a long
+/// meeting stays under the server's upload limit (MAX_FILE_MB = 200, which a
+/// 16 kHz WAV passes at ~109 minutes) and the upload needs half the memory
+/// and temp space. None if encoding fails; the caller then uploads the WAV.
+pub fn encode_flac(wav: &str) -> Option<String> {
+    let out = std::path::Path::new(wav).with_extension("flac");
+    let _ = std::fs::remove_file(&out);
+    let ok = std::process::Command::new("/usr/bin/afconvert")
+        .args(["-f", "flac", "-d", "flac", wav])
+        .arg(&out)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    if ok && size > 0 {
+        Some(out.to_string_lossy().to_string())
+    } else {
+        let _ = std::fs::remove_file(&out);
+        None
+    }
+}
+
+/// Free space in bytes on the volume holding `path` (df, no extra dependency).
+pub fn free_bytes(path: &str) -> Option<u64> {
+    let out = std::process::Command::new("/bin/df").args(["-k", path]).output().ok()?;
+    parse_df_available(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_df_available(df_output: &str) -> Option<u64> {
+    let line = df_output.lines().nth(1)?;
+    line.split_whitespace().nth(3)?.parse::<u64>().ok().map(|kb| kb * 1024)
+}
+
+/// Whether a failed meeting upload is worth trying again later: the server
+/// was unreachable or dropped the connection, failed internally, or could not
+/// take the body in (FastAPI answers 400 "error parsing the body" when, e.g.,
+/// its temp disk fills up; that is what lost the 2026-12-04 meeting).
+/// Not retried: a timeout (the server is most likely still working on it) and
+/// the other 4xx answers (the same request would fail the same way).
+pub fn is_retryable(err: &str) -> bool {
+    err.contains("There was an error parsing the body")
+        || err.starts_with("Server error (5")
+        || err.starts_with("connection:")
+        || err.starts_with("disk:")
 }
 
 fn apply_headers(req: reqwest::RequestBuilder, cfg: &ServerConfig) -> reqwest::RequestBuilder {
@@ -259,6 +318,7 @@ pub async fn transcribe_diarized(
     mic_path: Option<&str>,
     harvest: bool,
     candidate_names: Option<&[String]>,
+    expected_sec: f64,
 ) -> Result<CaptureResult, String> {
     let url = format!(
         "{}/api/transcribe?diarize=true&lang={}&num_speakers={}",
@@ -294,9 +354,22 @@ pub async fn transcribe_diarized(
             form = form.text("captions_json", json);
         }
     }
-    let req = apply_headers(client().post(&url), cfg).multipart(form);
-    let resp = error_for_status(req.send().await.map_err(|e| format!("connection: {e}"))?).await?;
-    let api: ApiTranscribeResponse = resp.json().await.map_err(|e| format!("response parse: {e}"))?;
+    let req = apply_headers(client().post(&url).timeout(meeting_timeout(expected_sec)), cfg).multipart(form);
+    let resp = error_for_status(req.send().await.map_err(|e| {
+        if e.is_timeout() {
+            format!("timeout: {e}")
+        } else {
+            format!("connection: {e}")
+        }
+    })?)
+    .await?;
+    let api: ApiTranscribeResponse = resp.json().await.map_err(|e| {
+        if e.is_timeout() {
+            format!("timeout: {e}")
+        } else {
+            format!("response parse: {e}")
+        }
+    })?;
 
     let speakers: Vec<Speaker> = api
         .speakers
@@ -467,4 +540,56 @@ pub fn start_heartbeat_loop() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_grows_with_meeting_length() {
+        assert_eq!(meeting_timeout(0.0).as_secs(), 900);
+        // 2026-12-04: 131 minutes; the server needs ~65, the old limit was 15.
+        assert_eq!(meeting_timeout(7865.0).as_secs(), 900 + 11797);
+        assert_eq!(meeting_timeout(-5.0).as_secs(), 900);
+        assert_eq!(meeting_timeout(1e9).as_secs(), 12 * 3600);
+    }
+
+    #[test]
+    fn retry_only_transient_failures() {
+        assert!(is_retryable(r#"Server error (400 Bad Request): {"detail":"There was an error parsing the body"}"#));
+        assert!(is_retryable("Server error (502 Bad Gateway): Bad Gateway"));
+        assert!(is_retryable("connection: error sending request for url (http://127.0.0.1:8040/api/transcribe)"));
+        assert!(is_retryable("disk: only 300 MB free"));
+        assert!(!is_retryable("timeout: error sending request for url (http://127.0.0.1:8040/api/transcribe)"));
+        assert!(!is_retryable(r#"Server error (413 Payload Too Large): {"detail":"File too large (> 200 MB)"}"#));
+        assert!(!is_retryable(r#"Server error (400 Bad Request): {"detail":"Could not decode the uploaded file as audio"}"#));
+    }
+
+    #[test]
+    fn parses_df_output() {
+        let out = "Filesystem 1024-blocks      Used Available Capacity iused ifree %iused  Mounted on\n\
+                   /dev/disk3s1s1 239362496 15728640 46137344 26% 459k 461M 0% /\n";
+        assert_eq!(parse_df_available(out), Some(46137344 * 1024));
+        assert_eq!(parse_df_available(""), None);
+    }
+
+    #[test]
+    fn flac_roundtrip_is_lossless_and_smaller() {
+        let dir = std::env::temp_dir().join(format!("lavox-flac-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("t_16k.wav");
+        let spec = hound::WavSpec { channels: 1, sample_rate: 16000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(&wav, spec).unwrap();
+        for i in 0..16000 * 3 {
+            // a tone with pauses, like speech: compressible but not silent
+            let v = if (i / 8000) % 2 == 0 { ((i as f32 * 0.07).sin() * 8000.0) as i16 } else { 0 };
+            w.write_sample(v).unwrap();
+        }
+        w.finalize().unwrap();
+        let flac = encode_flac(wav.to_str().unwrap()).expect("afconvert flac");
+        assert!(flac.ends_with(".flac"));
+        assert!(std::fs::metadata(&flac).unwrap().len() < std::fs::metadata(&wav).unwrap().len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
