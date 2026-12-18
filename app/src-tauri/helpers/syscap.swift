@@ -301,6 +301,8 @@ final class TapEngine {
     private var measuredRate: Double = 0
     private var measStartHost: Double = 0
     private var measFrames: Double = 0
+    private var measExpectHost: Double = 0   // where the next buffer should start
+    private var measSuspect: Double = 0      // mismatch seen once, waiting for a second
     private var rateOverride: Double = 0
     private var lastIO = Date.distantPast
     private var running = false
@@ -369,7 +371,7 @@ final class TapEngine {
             logErr("RATE tap format says \(tapRate) Hz, clock \(outRate) Hz, measured \(rateOverride) Hz -> using \(asbd.mSampleRate) Hz")
         }
         clockRate = outRate
-        io.sync { measuredRate = 0; measStartHost = 0; measFrames = 0 }
+        io.sync { measuredRate = 0; measStartHost = 0; measFrames = 0; measExpectHost = 0; measSuspect = 0 }
         guard let fmt = AVAudioFormat(streamDescription: &asbd) else {
             AudioHardwareDestroyAggregateDevice(agg)
             throw CAError(what: "tap format", status: -1)
@@ -425,18 +427,31 @@ final class TapEngine {
 
     /// On `io`: compare delivered frames against the host clock (backstop for
     /// devices whose nominal rate does not reveal the real one).
+    /// A stall (no buffers for a while) is NOT a rate change: a window with a
+    /// gap is thrown away, and a mismatch must show up in two windows in a row
+    /// (2026-12-18: a 2 s stall at start read as 22050 Hz and forced 2 rebuilds).
     private func checkRate(_ rate: Double, frames: Double, host: Double) {
-        if measStartHost == 0 { measStartHost = host; measFrames = 0; return }
-        measFrames += frames
-        let dt = host - measStartHost
-        guard dt >= 4 else { return }
-        let measured = measFrames / dt
-        if abs(measured - rate) / rate > 0.15 {
-            let std: [Double] = [8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
-            measuredRate = std.min(by: { abs($0 - measured) < abs($1 - measured) }) ?? measured
+        let gap = measExpectHost > 0 && abs(host - measExpectHost) > 0.1
+        measExpectHost = host + frames / rate
+        if measStartHost == 0 || gap {
+            measStartHost = host; measFrames = frames
+            return
         }
-        measStartHost = host
-        measFrames = 0
+        // frames counted up to the START of this buffer
+        let dt = host - measStartHost
+        if dt >= 4 {
+            let measured = measFrames / dt
+            if abs(measured - rate) / rate > 0.15 {
+                let std: [Double] = [8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
+                let snapped = std.min(by: { abs($0 - measured) < abs($1 - measured) }) ?? measured
+                if measSuspect == snapped { measuredRate = snapped } else { measSuspect = snapped }
+            } else {
+                measSuspect = 0
+            }
+            measStartHost = host
+            measFrames = 0
+        }
+        measFrames += frames
     }
 
     /// Called on `ctl` every second: rebuild when the clock device vanished
