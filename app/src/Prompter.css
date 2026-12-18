@@ -1,0 +1,111 @@
+/* Meeting prompter panel: same glass as the pill (Overlay.css .pill:
+   rgba(30,33,40,0.72) + blur(16px), see the 12-09 glass fix). */
+.prompter-wrap {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 4px;
+  box-sizing: border-box;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+.prompter-glass {
+  width: calc(100% - 12px);
+  box-sizing: border-box;
+  padding: 10px 14px 10px 12px;
+  border-radius: 16px;
+  background: rgba(30, 33, 40, 0.72);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  transform-origin: top center;
+}
+
+.prompter-points {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prompter-point {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.prompter-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: #7fe3a6; /* Lavox green */
+}
+
+.prompter-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.prompter-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 20px;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prompter-src {
+  display: inline-flex;
+  color: rgba(127, 227, 166, 0.8);
+}
+
+.prompter-hint {
+  font-size: 11.5px;
+  line-height: 15px;
+  color: rgba(255, 255, 255, 0.55);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prompter-thinking {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 0;
+}
+
+.prompter-thinking span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.55);
+  animation: prompter-pulse 1s ease-in-out infinite;
+}
+
+.prompter-thinking span:nth-child(2) { animation-delay: 0.15s; }
+.prompter-thinking span:nth-child(3) { animation-delay: 0.3s; }
+
+@keyframes prompter-pulse {
+  0%, 100% { opacity: 0.25; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prompter-thinking span { animation: none; opacity: 0.6; }
+}

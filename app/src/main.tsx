@@ -4,6 +4,7 @@ import App from "./App";
 import Overlay from "./Overlay";
 import Notebook from "./Notebook";
 import CameraBubble from "./CameraBubble";
+import Prompter from "./Prompter";
 import "./App.css";
 
 // ── ONE-TIME MIGRATION: move the old "hangar-*" localStorage keys to
@@ -27,9 +28,12 @@ try {
 //   ?window=overlay        → the pill overlay (bar)
 //   ?window=notebook       → the Lavox Notes notebook window
 //   ?window=camera-bubble  → the webcam bubble (video PiP)
+//   ?window=prompter       → the meeting prompter hints under the bar
 //   (anything else)        → the main app
 const search = window.location.search;
-const which = search.includes("camera-bubble")
+const which = search.includes("prompter")
+  ? "prompter"
+  : search.includes("camera-bubble")
   ? "camera-bubble"
   : search.includes("notebook")
     ? "notebook"
@@ -39,7 +43,9 @@ const which = search.includes("camera-bubble")
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {which === "camera-bubble" ? (
+    {which === "prompter" ? (
+      <Prompter />
+    ) : which === "camera-bubble" ? (
       <CameraBubble />
     ) : which === "notebook" ? (
       <Notebook />

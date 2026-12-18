@@ -16,6 +16,7 @@ import {
 } from "../lib/calendar";
 import { loadApiKey, saveApiKey } from "../lib/llm";
 import { SpeakersPanel } from "../components/SpeakersPanel";
+import { PrompterSettings } from "../components/PrompterSettings";
 
 interface Props {
   modelPath: string | null;
@@ -325,6 +326,9 @@ export function SettingsView({ modelPath, mics }: Props) {
           {recording && <span className="recording-badge">{t("● Rögzítés...")}</span>}
         </div>
       )}
+
+      {/* --- Meeting prompter (lavox-prompter service + hint window) --- */}
+      <PrompterSettings />
 
       {/* --- AI (meeting summary) ---
           The dictation rewrite profiles and the Prompter were removed on

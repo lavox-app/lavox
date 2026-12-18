@@ -318,4 +318,17 @@ export const EN: Record<string, string> = {
   "Párosítás": "Pair",
   "Javítás": "Edit",
   "Szótár frissítve": "Dictionary updated",
+  // Meeting prompter (2026-12-18)
+  "Meeting-súgó": "Meeting prompter",
+  "Állapot lekérése…": "Checking status…",
+  "A súgó-szolgáltatás nem fut (lavox-prompter, 8042-es port).": "The prompter service is not running (lavox-prompter, port 8042).",
+  "Figyel — a partner kérdéseire vázlatot ad.": "Listening: drafts hints when the other party asks a question.",
+  "Készenlétben — meeting-felvételnél magától indul.": "Standing by: starts on its own when a meeting is recorded.",
+  "Automatikus válaszvázlat a partner kérdéseire": "Automatic hints for the other party's questions",
+  "Ha a partner kérdez, 1–3 pont jelenik meg a bár alatt. ⌃⇧K: kérdezés most / bezárás.": "When the other party asks a question, 1-3 points appear under the bar. ⌃⇧K: ask now / dismiss.",
+  "Csak a ⌃⇧K gyorsbillentyűre ad vázlatot a partner utolsó mondataira.": "Hints only on ⌃⇧K, for the other party's last sentences.",
+  "Tudáscsomag ehhez a meetinghez": "Knowledge pack for this meeting",
+  "Egy csomag = egy mappa (PDF, Word, Markdown, szöveg). Helye:": "One pack = one folder (PDF, Word, Markdown, text). Location:",
+  "Jegyzetek elrejtése képernyőmegosztáskor": "Hide hints from screen sharing",
+  "A megosztott képen nem látszanak a súgó pontjai, neked igen. Meeting-appnként ellenőrizd, mert nem minden rögzítő tartja be.": "The hints stay visible to you but not in the shared screen. Check it per meeting app: not every capturer respects it.",
 };

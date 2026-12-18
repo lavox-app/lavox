@@ -10,6 +10,7 @@ mod hotkey;
 mod inject;
 mod meetwatch;
 mod notch;
+mod prompter;
 mod model;
 mod recorder;
 mod remote;
@@ -1943,6 +1944,8 @@ pub fn run() {
     let primary = Modifiers::CONTROL;
 
     let overlay_shortcut = Shortcut::new(Some(primary | Modifiers::SHIFT), Code::Space);
+    // Meeting prompter: ⌃⇧K = answer the partner's last words now / dismiss the hints.
+    let prompter_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyK);
 
     let cal_state = calendar::new_state();
 
@@ -1953,7 +1956,13 @@ pub fn run() {
         .plugin(tauri_nspanel::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(move |_app, shortcut, event| {
+                .with_handler(move |app, shortcut, event| {
+                    if shortcut == &prompter_shortcut
+                        && event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed
+                    {
+                        prompter::on_hotkey(app);
+                        return;
+                    }
                     // The dictation trigger runs on the hotkey.rs CGEventTap
                     // (configurable, Fn default). This handler NO LONGER starts
                     // dictation, only a diagnostic log remains, so there is no
@@ -2039,6 +2048,14 @@ pub fn run() {
                 }
             }
             position_pill(&overlay, PILL_LINE_W, PILL_LINE_H);
+            // Meeting prompter window (hidden until a hint arrives) + its hotkey.
+            prompter::setup(app.handle());
+            {
+                use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
+                if let Err(e) = app.global_shortcut().register(prompter_shortcut) {
+                    dbg(&format!("PROMPTER_HOTKEY_FAIL {e}"));
+                }
+            }
             // M4: start the calendar poller in the background.
             calendar::start_polling(app.handle().clone(), cal_state.clone());
             if let Some(helper) = find_syscap() {
@@ -2101,6 +2118,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            prompter::prompter_show,
+            prompter::prompter_hide,
+            prompter::prompter_get_ui,
+            prompter::prompter_set_hide_on_share,
             list_mics,
             set_recording_mic,
             get_recording_mic,

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability a fő, az overlay, a notebook és a kamera-buborék ablakhoz",
-  "windows": ["main", "overlay", "notebook", "camera-bubble"],
+  "description": "Capability a fő, az overlay, a notebook, a kamera-buborék és a súgó ablakhoz",
+  "windows": ["main", "overlay", "notebook", "camera-bubble", "prompter"],
   "permissions": [
     "core:default",
     "opener:default",
