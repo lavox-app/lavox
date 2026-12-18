@@ -180,3 +180,98 @@ pub(crate) fn prompter_set_hide_on_share(app: AppHandle, hidden: bool) {
 pub(crate) fn on_hotkey(app: &AppHandle) {
     let _ = app.emit_to(LABEL, "prompter-hotkey", ());
 }
+
+// ── Bridge to the lavox-prompter service ──────────────────────────────────
+// The webview does not talk to 127.0.0.1:8042 itself (WKWebView blocks the
+// plain-http request from the tauri:// page in the release build). Rust holds
+// the event stream and relays it; requests go through `prompter_request`.
+// Plain std TCP: the service is a local HTTP/1.0 server that closes each reply.
+
+const SERVICE_ADDR: &str = "127.0.0.1:8042";
+
+/// Relays the service's server-sent events to the prompter window as
+/// `prompter-sse` {event, data}. Reconnects every 5 s while the service is down.
+pub(crate) fn start_bridge(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        let _ = relay_events(&app);
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    });
+}
+
+#[derive(Serialize, Clone)]
+struct SseEvent {
+    event: String,
+    data: String,
+}
+
+fn relay_events(app: &AppHandle) -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader, Write};
+    let mut stream = std::net::TcpStream::connect(SERVICE_ADDR)?;
+    // the service pings every 15 s; 60 s of silence = dead connection
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
+    stream.write_all(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n")?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    // skip the response headers
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        if line.trim().is_empty() {
+            break;
+        }
+    }
+    let (mut event, mut data) = (String::new(), String::new());
+    loop {
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let l = line.trim_end_matches(['\r', '\n']);
+        if l.is_empty() {
+            if !event.is_empty() {
+                let _ = app.emit_to(LABEL, "prompter-sse", SseEvent { event: event.clone(), data: data.clone() });
+            }
+            event.clear();
+            data.clear();
+        } else if let Some(v) = l.strip_prefix("event:") {
+            event = v.trim().to_string();
+        } else if let Some(v) = l.strip_prefix("data:") {
+            data.push_str(v.trim_start());
+        }
+    }
+}
+
+/// One request to the service (GET/POST, JSON body). Returns the response body.
+#[tauri::command]
+pub(crate) async fn prompter_request(method: String, path: String, body: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || http_request(&method, &path, body.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn http_request(method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
+    use std::io::{Read, Write};
+    if !matches!(method, "GET" | "POST") || !path.starts_with('/') || path.contains(['\r', '\n', ' ']) {
+        return Err("bad request".into());
+    }
+    let mut s = std::net::TcpStream::connect_timeout(
+        &SERVICE_ADDR.parse().map_err(|e: std::net::AddrParseError| e.to_string())?,
+        std::time::Duration::from_secs(2),
+    )
+    .map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(30))).map_err(|e| e.to_string())?;
+    let body = body.unwrap_or("");
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, payload) = text.split_once("\r\n\r\n").ok_or("bad response")?;
+    let ok = head.lines().next().map(|l| l.contains(" 200 ")).unwrap_or(false);
+    if ok { Ok(payload.to_string()) } else { Err(head.lines().next().unwrap_or("").to_string()) }
+}

@@ -6,7 +6,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { Lightbulb } from "lucide-react";
 import { t } from "../lib/i18n";
 
-const SERVICE = "http://127.0.0.1:8042";
+// Requests go through Rust (prompter_request): the webview cannot reach the
+// local http service directly in the release build.
+const call = <T,>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> =>
+  invoke<string>("prompter_request", { method, path, body: body === undefined ? null : JSON.stringify(body) }).then(
+    (raw) => JSON.parse(raw) as T,
+  );
 
 type Packs = { packs: string[]; active: string; folder: string };
 type Status = { state: string; recording: string | null; config: { auto: boolean; enabled: boolean } };
@@ -18,7 +23,7 @@ export function PrompterSettings() {
   const [hideOnShare, setHideOnShare] = useState(false);
 
   const refresh = () => {
-    Promise.all([fetch(`${SERVICE}/status`).then((r) => r.json()), fetch(`${SERVICE}/packs`).then((r) => r.json())])
+    Promise.all([call<Status>("GET", "/status"), call<Packs>("GET", "/packs")])
       .then(([s, p]) => {
         setStatus(s);
         setPacks(p);
@@ -37,11 +42,7 @@ export function PrompterSettings() {
   }, []);
 
   const postConfig = (patch: Record<string, unknown>) =>
-    fetch(`${SERVICE}/config`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    })
+    call("POST", "/config", patch)
       .then(refresh)
       .catch(() => setOnline(false));
 

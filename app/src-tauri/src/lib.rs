@@ -2050,6 +2050,7 @@ pub fn run() {
             position_pill(&overlay, PILL_LINE_W, PILL_LINE_H);
             // Meeting prompter window (hidden until a hint arrives) + its hotkey.
             prompter::setup(app.handle());
+            prompter::start_bridge(app.handle().clone());
             {
                 use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
                 if let Err(e) = app.global_shortcut().register(prompter_shortcut) {
@@ -2122,6 +2123,7 @@ pub fn run() {
             prompter::prompter_hide,
             prompter::prompter_get_ui,
             prompter::prompter_set_hide_on_share,
+            prompter::prompter_request,
             list_mics,
             set_recording_mic,
             get_recording_mic,
