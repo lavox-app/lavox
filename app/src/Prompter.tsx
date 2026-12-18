@@ -16,8 +16,12 @@ import "./Prompter.css";
 
 const HOLD_MS = 30_000;
 const WIDTH = 340;
+const WIDTH_FORMULA = 400; // formulas need the room (2026-12-18)
+const FORMULA_CHARS_PER_LINE = 54; // ~10.5px mono in a 400 px panel
 
-type Point = { k: string; h: string; src: string | null };
+type Point = { k: string; h: string; f?: string | null; src: string | null };
+
+const formulaLines = (p: Point) => (p.f ? (p.f.length > FORMULA_CHARS_PER_LINE ? 2 : 1) : 0);
 type Card = { id: string; question: string; points: Point[]; trigger: string };
 
 function Prompter() {
@@ -63,8 +67,9 @@ function Prompter() {
   // Window size follows the content; the panel is hidden when there is nothing to show.
   useEffect(() => {
     if (card) {
-      const h = 34 + card.points.length * 46;
-      invoke("prompter_show", { width: WIDTH, height: h }).catch(() => {});
+      const withF = card.points.some((p) => p.f);
+      const h = 34 + card.points.reduce((sum, p) => sum + 46 + formulaLines(p) * 16, 0);
+      invoke("prompter_show", { width: withF ? WIDTH_FORMULA : WIDTH, height: h }).catch(() => {});
     } else if (thinking) {
       invoke("prompter_show", { width: WIDTH, height: 48 }).catch(() => {});
     } else {
@@ -159,6 +164,7 @@ function Prompter() {
                         )}
                       </span>
                       {p.h && <span className="prompter-hint">{p.h}</span>}
+                      {p.f && <span className="prompter-formula">{p.f}</span>}
                     </div>
                   </motion.li>
                 ))}

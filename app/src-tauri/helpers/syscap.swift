@@ -293,6 +293,15 @@ final class TapEngine {
     private var clockDevice = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private var srcFormat: AVAudioFormat?
+    /// Rate the clock device really runs at. Bluetooth headphones in call mode
+    /// (AirPods + mic) drop to 24/16 kHz while the tap format still says 48 kHz;
+    /// trusting the tap format wrote double-speed audio. (2026-12-18)
+    private var clockRate: Double = 0
+    /// Set on `io` when the delivered frame rate disagrees with srcFormat.
+    private var measuredRate: Double = 0
+    private var measStartHost: Double = 0
+    private var measFrames: Double = 0
+    private var rateOverride: Double = 0
     private var lastIO = Date.distantPast
     private var running = false
     private var failures = 0
@@ -349,6 +358,18 @@ final class TapEngine {
         guard st == noErr, agg != kAudioObjectUnknown else { throw CAError(what: "AudioHardwareCreateAggregateDevice", status: st) }
 
         var asbd = try caGet(tapID, kAudioTapPropertyFormat, AudioStreamBasicDescription())
+        let outRate = (try? caGet(out, kAudioDevicePropertyNominalSampleRate, Float64(0))) ?? 0
+        let tapRate = asbd.mSampleRate
+        if rateOverride > 0 {
+            asbd.mSampleRate = rateOverride
+        } else if outRate > 0 && abs(outRate - asbd.mSampleRate) > 1 {
+            asbd.mSampleRate = outRate
+        }
+        if asbd.mSampleRate != tapRate {
+            logErr("RATE tap format says \(tapRate) Hz, clock \(outRate) Hz, measured \(rateOverride) Hz -> using \(asbd.mSampleRate) Hz")
+        }
+        clockRate = outRate
+        io.sync { measuredRate = 0; measStartHost = 0; measFrames = 0 }
         guard let fmt = AVAudioFormat(streamDescription: &asbd) else {
             AudioHardwareDestroyAggregateDevice(agg)
             throw CAError(what: "tap format", status: -1)
@@ -397,8 +418,25 @@ final class TapEngine {
               buf.frameLength > 0 else { return }
         let t = inTime.pointee
         let host: Double? = (t.mFlags.contains(.hostTimeValid)) ? hostTicksToSeconds(t.mHostTime) : nil
+        if let h = host { checkRate(fmt.sampleRate, frames: Double(buf.frameLength), host: h) }
         sink.append(buf, hostSeconds: host)
         lastIO = Date()
+    }
+
+    /// On `io`: compare delivered frames against the host clock (backstop for
+    /// devices whose nominal rate does not reveal the real one).
+    private func checkRate(_ rate: Double, frames: Double, host: Double) {
+        if measStartHost == 0 { measStartHost = host; measFrames = 0; return }
+        measFrames += frames
+        let dt = host - measStartHost
+        guard dt >= 4 else { return }
+        let measured = measFrames / dt
+        if abs(measured - rate) / rate > 0.15 {
+            let std: [Double] = [8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000]
+            measuredRate = std.min(by: { abs($0 - measured) < abs($1 - measured) }) ?? measured
+        }
+        measStartHost = host
+        measFrames = 0
     }
 
     /// Called on `ctl` every second: rebuild when the clock device vanished
@@ -409,8 +447,15 @@ final class TapEngine {
         let stalled = Date().timeIntervalSince(lastIO) > 2.0
         let clockGone = clockDevice == kAudioObjectUnknown || !deviceIsAlive(clockDevice)
         let moved = current != kAudioObjectUnknown && current != clockDevice
-        guard stalled || clockGone || moved else { failures = 0; return }
-        let why = stalled ? "io stalled" : (clockGone ? "clock device gone" : "default output changed")
+        let nowRate = clockGone ? 0 : ((try? caGet(clockDevice, kAudioDevicePropertyNominalSampleRate, Float64(0))) ?? 0)
+        let rateMoved = nowRate > 0 && clockRate > 0 && abs(nowRate - clockRate) > 1
+        let measured = io.sync { measuredRate }
+        let rateWrong = measured > 0
+        guard stalled || clockGone || moved || rateMoved || rateWrong else { failures = 0; return }
+        if moved || clockGone || rateMoved { rateOverride = 0 }
+        if rateWrong && !moved && !clockGone && !rateMoved { rateOverride = measured }
+        let why = stalled ? "io stalled" : (clockGone ? "clock device gone" : (moved ? "default output changed"
+            : (rateMoved ? "clock rate \(clockRate) -> \(nowRate) Hz" : "delivered rate \(measured) Hz")))
         teardownAggregate()
         io.sync { sink.padSilence(untilHostSeconds: hostTicksToSeconds(mach_absolute_time())) }
         do {

@@ -74,6 +74,20 @@
   color: rgba(127, 227, 166, 0.8);
 }
 
+.prompter-formula {
+  margin-top: 2px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 10.5px;
+  line-height: 16px;
+  color: rgba(127, 227, 166, 0.88);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .prompter-hint {
   font-size: 11.5px;
   line-height: 15px;
