@@ -93,6 +93,9 @@ pub(crate) fn setup(app: &AppHandle) {
                     | NSWindowCollectionBehavior::NSWindowCollectionBehaviorFullScreenAuxiliary,
             );
             panel.set_hides_on_deactivate(false);
+            // hover events while the call app has focus: the card stays while
+            // the mouse is on it (Dávid 2026-12-18)
+            panel.set_accepts_mouse_moved_events(true);
             panel.set_becomes_key_only_if_needed(true);
             panel.set_has_shadow(false);
         }

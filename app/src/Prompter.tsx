@@ -4,7 +4,8 @@
 // system audio, detects the other party's questions and sends a "card" event
 // with 1-3 points: a bold keyword + a small gray 1-3 word hint. This window
 // only shows them:
-//   - drops down when a card arrives, fades after HOLD_MS (hover keeps it open)
+//   - drops down when a card arrives, fades after HOLD_MS; while the mouse is
+//     on it, it stays, and goes LEAVE_MS after the mouse leaves
 //   - click or ⌃⇧K while visible = dismiss; ⌃⇧K while hidden = ask now
 //   - a tiny source tag marks points that come from the meeting's documents
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -15,6 +16,7 @@ import { FileText } from "lucide-react";
 import "./Prompter.css";
 
 const HOLD_MS = 30_000;
+const LEAVE_MS = 1_500; // after the mouse leaves the card
 const WIDTH = 340;
 const WIDTH_FORMULA = 400; // formulas need the room (2026-12-18)
 const FORMULA_CHARS_PER_LINE = 54; // ~10.5px mono in a 400 px panel
@@ -56,13 +58,15 @@ function Prompter() {
     setThinking(false);
   }, []);
 
-  const armTimer = useCallback(() => {
-    clearTimer();
-    hideTimer.current = window.setTimeout(() => {
-      if (hoveredRef.current) armTimer();
-      else dismiss();
-    }, HOLD_MS);
-  }, [dismiss]);
+  // While hovered there is no timer at all; leaving starts a short one.
+  const armTimer = useCallback(
+    (ms: number = HOLD_MS) => {
+      clearTimer();
+      if (hoveredRef.current) return;
+      hideTimer.current = window.setTimeout(dismiss, ms);
+    },
+    [dismiss],
+  );
 
   // Window size follows the content; the panel is hidden when there is nothing to show.
   useEffect(() => {
@@ -126,8 +130,14 @@ function Prompter() {
   return (
     <div
       className="prompter-wrap"
-      onMouseEnter={() => (hoveredRef.current = true)}
-      onMouseLeave={() => (hoveredRef.current = false)}
+      onMouseEnter={() => {
+        hoveredRef.current = true;
+        clearTimer();
+      }}
+      onMouseLeave={() => {
+        hoveredRef.current = false;
+        if (cardRef.current) armTimer(LEAVE_MS);
+      }}
     >
       <AnimatePresence>
         {(card || thinking) && (
