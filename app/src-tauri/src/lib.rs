@@ -1967,13 +1967,20 @@ fn insert_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Width (points) of the bar in the middle of a wider overlay window; 0 = the bar fills it.
+/// The window keeps its width, because a WKWebView lays out a frame or two after its
+/// window has moved, and the bar would jump sideways. Clicks beside the bar pass through.
+static PILL_STRIP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// Resize the pill window to the (logical) size given by the frontend, aligned to
 /// the top of the screen. The frontend drives the tiny-line ↔ hover ↔ expanded
 /// states with this, so every further size tweak is hot-reload, no more Rust
 /// builds needed.
 #[tauri::command]
-fn set_pill_size(app: tauri::AppHandle, width: f64, height: f64) {
+fn set_pill_size(app: tauri::AppHandle, width: f64, height: f64, bar_width: Option<f64>) {
     use tauri::Manager;
+    let strip = bar_width.filter(|b| *b < width).unwrap_or(0.0);
+    PILL_STRIP.store(strip.round() as u32, std::sync::atomic::Ordering::Relaxed);
     if let Some(overlay) = app.get_webview_window("overlay") {
         position_pill(&overlay, width, height);
     }
@@ -2149,8 +2156,10 @@ pub fn run() {
             std::thread::spawn(move || {
                 use tauri::{Emitter, Manager};
                 let mut was_inside = false;
+                let mut was_through = false;
                 loop {
-                    std::thread::sleep(std::time::Duration::from_millis(90));
+                    // Shorter while a narrow bar lets clicks through, so it takes the first one.
+                    std::thread::sleep(std::time::Duration::from_millis(if was_through { 40 } else { 90 }));
                     let Some(overlay) = hover_handle.get_webview_window("overlay") else {
                         continue;
                     };
@@ -2162,12 +2171,23 @@ pub fn run() {
                         (Ok(c), Ok(p), Ok(s)) => (c, p, s),
                         _ => continue,
                     };
-                    let left = pos.x as f64;
+                    let strip = PILL_STRIP.load(std::sync::atomic::Ordering::Relaxed) as f64;
+                    let side = if strip > 0.0 {
+                        (size.width as f64 - strip * overlay.scale_factor().unwrap_or(2.0)).max(0.0) / 2.0
+                    } else {
+                        0.0
+                    };
+                    let left = pos.x as f64 + side;
                     let top = pos.y as f64;
-                    let right = left + size.width as f64;
+                    let right = pos.x as f64 + size.width as f64 - side;
                     let bottom = top + size.height as f64;
                     let inside =
                         cursor.x >= left && cursor.x <= right && cursor.y >= top && cursor.y <= bottom;
+                    let through = strip > 0.0 && !inside;
+                    if through != was_through {
+                        was_through = through;
+                        let _ = overlay.set_ignore_cursor_events(through);
+                    }
                     if inside != was_inside {
                         was_inside = inside;
                         let _ = overlay.emit("pill-hover", inside);

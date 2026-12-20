@@ -16,8 +16,7 @@ export function liquidHeight(state: BarState, notchH: number, extra: number): nu
   return state === "open" ? notchH + 65 + extra : notchH + 18;
 }
 
-/** Window width: constant around a notch, so nothing shifts; narrow at rest without one,
- *  where the window would otherwise take the clicks of the menu bar. */
+/** Width of the bar: constant around a notch, narrow at rest without one. */
 export function liquidWidth(state: BarState, notchW: number, recording: boolean): number {
   if (notchW) return notchW + 2 * WING;
   return state !== "closed" ? FREE.active : recording ? FREE.recording : FREE.closed;

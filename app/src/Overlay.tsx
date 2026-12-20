@@ -511,21 +511,24 @@ function Overlay() {
     : "closed";
   const barExtra = panel && barState === "open" ? panelH + 4 : 0;
   // The window is as tall as the bar, so it does not take clicks meant for the app below.
-  if (drawn) size = { width: liquidWidth(barState, notchW, !!meetRec), height: liquidHeight(barState, barRowH, barExtra) };
+  // Its width never changes (the bar would jump sideways for a frame); without a notch Rust
+  // gets the width of the bar itself and lets the clicks beside it through.
+  if (drawn) size = { width: liquidWidth("open", notchW, false), height: liquidHeight(barState, barRowH, barExtra) };
+  const barWidth = drawn ? liquidWidth(barState, notchW, !!meetRec) : null;
 
   // The frontend sizes the window (Rust aligns it top-center). We also signal
   // whether we are idle, only then does the pill follow the cursor across
   // screens (in an active state, size-positioning puts it on the cursor's monitor anyway).
   useEffect(() => {
     const apply = () =>
-      invoke("set_pill_size", { width: size.width, height: size.height }).catch(() => {});
+      invoke("set_pill_size", { width: size.width, height: size.height, barWidth }).catch(() => {});
 
     // SMOOTH EXPANSION: the window must always be large enough for the content
     // CURRENTLY animating.
     // - GROWING (opening): enlarge the window immediately → the pill has room to grow.
     // - SHRINKING (closing): WAIT for the content animation (~320ms), otherwise the
     //   window clips the still-animating pill → it looks "choppy".
-    const area = size.width * size.height;
+    const area = (barWidth ?? size.width) * size.height;
     const growing = area >= prevAreaRef.current;
     prevAreaRef.current = area;
     if (resizeTimer.current !== null) {
@@ -544,7 +547,7 @@ function Overlay() {
     const isIdle =
       size.width === SIZES.idle.width && size.height === SIZES.idle.height;
     invoke("set_follow_enabled", { enabled: isIdle }).catch(() => {});
-  }, [size.width, size.height]);
+  }, [size.width, size.height, barWidth]);
 
   // The overlay window's body: no margin/scrolling, TRANSPARENT background so
   // the desktop shows through around the pill. Set at runtime (because of the
