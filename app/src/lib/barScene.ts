@@ -14,7 +14,8 @@ export type SceneKind = "melyviz" | "sarki";
 export type RGB = [number, number, number];
 
 export interface Geometry {
-  /** Width and height of the notch (pt). */
+  /** Width and height of the notch (pt). On a display without one `nw` is 0 and
+   *  `nh` is the height of the top row. */
   nw: number;
   nh: number;
   /** Extra height below the buttons (language / device panel). */
@@ -22,6 +23,9 @@ export interface Geometry {
 }
 
 export const WING = 72; // glass on each side of the notch
+/** Without a notch the bar hangs from the screen edge: narrow at rest, as wide as
+ *  around a notch while in use. */
+export const FREE = { closed: 138, recording: 190, active: 312, row: 24 };
 export const PAD = 60; // the effect window is this much wider on each side
 export const N = 83; // columns across the bar
 export const STEP = 1 / 60;
@@ -73,9 +77,26 @@ export class BarCore {
   motion = calm();
   readonly bands = new Float32Array(BANDS);
   private level = 0;
+  /** Width without a notch, animated like the height. */
+  private fw = FREE.closed;
+  private vfw = 0;
+  /** The effect window draws only under the bar in use, so it keeps the full width. */
+  wide = false;
+  /** Room for the recording timer in the closed bar without a notch. */
+  timer = false;
 
+  get free() {
+    return this.geo.nw === 0;
+  }
+  /** Width of the canvas: the widest the bar gets. */
+  get full() {
+    return this.free ? FREE.active : this.geo.nw + 2 * WING;
+  }
   get W() {
-    return this.geo.nw + 2 * WING;
+    return this.free && !this.wide ? this.fw : this.full;
+  }
+  private restWidth() {
+    return this.state !== "closed" ? FREE.active : this.timer ? FREE.recording : FREE.closed;
   }
   get dx() {
     return this.W / (N - 1);
@@ -119,6 +140,11 @@ export class BarCore {
   /** Loudness at column x. The two wings move on their own, the middle less. */
   voice(x: number) {
     const W = this.W;
+    if (this.free) {
+      const u = clamp(x / W) * (BANDS - 1.01);
+      const i = u | 0;
+      return clamp(this.bands[i] + (this.bands[i + 1] - this.bands[i]) * (u - i));
+    }
     const u = x < W / 2 ? ((x - 10) / 62) * 5 : 6 + ((x - W + WING) / 62) * 5;
     const i = clamp(Math.floor(u), 0, BANDS - 2);
     const f = clamp(u - i);
@@ -140,11 +166,15 @@ export class BarCore {
     }
     this.vH += (260 * (this.heightOf(this.state) - this.H) - 23 * this.vH) * dt;
     this.H += this.vH * dt;
+    this.vfw += (260 * (this.restWidth() - this.fw) - 26 * this.vfw) * dt;
+    this.fw += this.vfw * dt;
   }
   /** Skip the opening animation (first paint, display change). */
   settle() {
     this.H = this.heightOf(this.state);
     this.vH = 0;
+    this.fw = this.restWidth();
+    this.vfw = 0;
     this.t0 = this.T - 10;
   }
 }
@@ -420,6 +450,8 @@ export class BarScene {
   /** Draws in points; the caller has set the pixel scale. */
   draw(c: CanvasRenderingContext2D) {
     const { W, H, geo } = this.core;
+    c.save();
+    c.translate((this.core.full - W) / 2, 0);
     const shape = this.shape(this.radius);
     const water = this.kind === "melyviz";
     c.save();
@@ -439,11 +471,13 @@ export class BarScene {
     c.lineWidth = 2;
     c.stroke(shape);
     c.restore();
-    // the hardware notch covers this; it matters in screenshots only
-    c.fillStyle = "#000";
-    c.beginPath();
-    c.roundRect(WING, -10, geo.nw, geo.nh + 10, 9);
-    c.fill();
+    if (geo.nw) {
+      // the hardware notch covers this; it matters in screenshots only
+      c.fillStyle = "#000";
+      c.beginPath();
+      c.roundRect(WING, -10, geo.nw, geo.nh + 10, 9);
+      c.fill();
+    }
     const alert = this.flags.alert && this.core.state !== "talk";
     if (water) {
       const f = this.surface();
@@ -457,6 +491,7 @@ export class BarScene {
       const q = rgb(AURORA[this.color].ray[0]).map((v) => Math.round(v + (255 - v) * this.lightMix));
       this.marks(c, alert ? DANGER : `rgb(${q})`, `rgb(${q})`, "#fff");
     }
+    c.restore();
   }
 
   private water(c: CanvasRenderingContext2D) {
@@ -514,7 +549,7 @@ export class BarScene {
   /** The curtain is computed at half size per pixel and scaled up, which also softens it. */
   private aurora(c: CanvasRenderingContext2D) {
     const { W, H, T, geo, motion } = this.core;
-    const cw = Math.ceil(W / 2);
+    const cw = Math.ceil(this.core.full / 2);
     const ch = Math.ceil((geo.nh + 59 + geo.extra + 14) / 2);
     if (!this.small || this.small.canvas.width !== cw || this.small.canvas.height !== ch) {
       const canvas = document.createElement("canvas");
@@ -539,6 +574,7 @@ export class BarScene {
     const L = [0, 0, 0];
     for (let X = 0; X < cw; X++) {
       const x = X * 2 + 1;
+      if (x > W + 2) break;
       const fi = clamp(x / this.core.dx, 0, N - 1.01);
       const ii = fi | 0;
       const A = Math.max(0, this.b[ii] + (this.b[ii + 1] - this.b[ii]) * (fi - ii));

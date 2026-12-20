@@ -69,6 +69,7 @@
   align-items: center;
   justify-content: center;
   gap: 10px;
+  color: #eef5f1;
 }
 /* the shared buttons, in the colours of this bar */
 .lq .ni-btn {

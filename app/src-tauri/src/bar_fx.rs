@@ -56,6 +56,11 @@ pub(crate) fn bar_style_get() -> BarStyle {
         .unwrap_or_default()
 }
 
+/// False for the classic look.
+pub(crate) fn drawn() -> bool {
+    bar_style_get().style != "klasszikus"
+}
+
 #[tauri::command]
 pub(crate) fn bar_style_set(app: AppHandle, style: BarStyle) -> Result<(), String> {
     let p = path().ok_or("no HOME")?;
@@ -116,25 +121,25 @@ pub(crate) fn setup(app: &AppHandle) {
     let _ = win.set_content_protected(true);
 }
 
-/// Show the effect window, centred on the notch, from the top of the screen.
+/// Show the effect window under the bar: centred on the notch, or on the main
+/// display when that has none.
 #[tauri::command]
 pub(crate) fn bar_fx_show(app: AppHandle, width: f64, height: f64) {
     let Some(win) = app.get_webview_window(LABEL) else { return };
-    // Without a notch the bar is the floating pill, which has no effect under it.
-    let Some(ni) = crate::NOTCH_INFO
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .filter(|n| n.has_notch)
-    else {
+    let notch = crate::NOTCH_INFO.lock().ok().and_then(|g| g.clone()).filter(|n| n.has_notch);
+    let (scale, center, top) = if let Some(ni) = notch {
+        let scale = if ni.scale > 0.0 { ni.scale } else { 2.0 };
+        (scale, ((ni.notch_left + ni.notch_right) / 2.0 * scale).round() as i32, 0)
+    } else if let Some(m) = win.primary_monitor().ok().flatten() {
+        (m.scale_factor(), m.position().x + m.size().width as i32 / 2, m.position().y)
+    } else {
         return;
     };
-    let scale = if ni.scale > 0.0 { ni.scale } else { 2.0 };
     let w = (width * scale).round() as i32;
     let h = (height * scale).round() as i32;
-    let x = ((ni.notch_left + ni.notch_right) / 2.0 * scale).round() as i32 - w / 2;
+    let x = center - w / 2;
     let _ = win.set_size(tauri::PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
-    let _ = win.set_position(tauri::PhysicalPosition::new(x, 0));
+    let _ = win.set_position(tauri::PhysicalPosition::new(x, top));
     #[cfg(target_os = "macos")]
     {
         use tauri_nspanel::ManagerExt as _;

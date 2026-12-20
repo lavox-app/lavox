@@ -6,7 +6,7 @@ import { useEffect, useRef } from "react";
 import { emitTo } from "@tauri-apps/api/event";
 import { AnimatePresence, motion } from "framer-motion";
 import { BarContent, BarPanel, type BarContentProps } from "./BarContent";
-import { BarScene, STEP, WING, type BarState } from "../lib/barScene";
+import { BarScene, FREE, STEP, WING, type BarState } from "../lib/barScene";
 import type { BarStyle } from "../lib/barStyle";
 import { t } from "../lib/i18n";
 import "./LiquidBar.css";
@@ -14,6 +14,13 @@ import "./LiquidBar.css";
 /** Window height for a state (the bar plus room for the spring). */
 export function liquidHeight(state: BarState, notchH: number, extra: number): number {
   return state === "open" ? notchH + 65 + extra : notchH + 18;
+}
+
+/** Window width: constant around a notch, so nothing shifts; narrow at rest without one,
+ *  where the window would otherwise take the clicks of the menu bar. */
+export function liquidWidth(state: BarState, notchW: number, recording: boolean): number {
+  if (notchW) return notchW + 2 * WING;
+  return state !== "closed" ? FREE.active : recording ? FREE.recording : FREE.closed;
 }
 
 /** What the effect window needs to follow the bar. */
@@ -46,7 +53,9 @@ export function LiquidBar({ look, state, notchW, notchH, extra, error, content }
   const { meetRec, meetPrompt, videoMenu } = content;
   // The canvas shows the four buttons; any other row comes from BarContent.
   const row = state === "open" && (videoMenu || !!meetPrompt || !!meetRec);
-  const width = notchW + 2 * WING;
+  const width = liquidWidth("open", notchW, false);
+  // where the bar starts inside the canvas (it is narrower at rest without a notch)
+  const inset = (width - liquidWidth(state, notchW, !!meetRec)) / 2;
   const tall = notchH + 59 + extra + 14;
 
   scene.current.core.hear(last);
@@ -55,6 +64,7 @@ export function LiquidBar({ look, state, notchW, notchH, extra, error, content }
     const s = scene.current!;
     s.setKind(look.style === "sarki" ? "sarki" : "melyviz", look.color);
     s.flags = { icons: !row, mark: !meetRec, alert: !!meetRec || error };
+    s.core.timer = !!meetRec;
     wake.current();
   }, [look.style, look.color, row, meetRec, error]);
 
@@ -113,6 +123,9 @@ export function LiquidBar({ look, state, notchW, notchH, extra, error, content }
         ctx.clearRect(0, 0, width, tall);
         s.draw(ctx);
         if (glass.current) {
+          const side = `${((width - s.core.W) / 2 + 10).toFixed(1)}px`;
+          glass.current.style.left = side;
+          glass.current.style.right = side;
           glass.current.style.height = `${s.core.H.toFixed(1)}px`;
           glass.current.style.borderRadius = `0 0 ${s.radius.toFixed(1)}px ${s.radius.toFixed(1)}px`;
         }
@@ -147,14 +160,14 @@ export function LiquidBar({ look, state, notchW, notchH, extra, error, content }
       <canvas ref={canvas} className="lq-canvas" style={{ width, height: tall }} aria-hidden />
       <button
         className="lq-hit lq-mic"
-        style={{ height: notchH }}
+        style={{ height: notchH, left: inset + 12 }}
         onClick={content.onMic}
         disabled={state === "gather"}
         title={micTitle}
         aria-label={micTitle}
       />
       {meetRec && (
-        <span className="lq-time" style={{ height: notchH }}>
+        <span className="lq-time" style={{ height: notchH, right: inset + 14 }}>
           {content.fmtElapsed}
         </span>
       )}

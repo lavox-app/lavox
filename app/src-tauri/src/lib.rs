@@ -1844,7 +1844,8 @@ fn position_pill(window: &tauri::WebviewWindow, width_logical: f64, height_logic
         dbg(&format!("POSITION_PILL notch x={x} y=0 w={win_w} h={win_h}"));
         return;
     }
-    // FALLBACK (no notch): center of the monitor, below the menu bar.
+    // NO NOTCH: center of the monitor. The drawn bar hangs from the screen edge,
+    // the classic pill floats below the menu bar.
     let monitor = window
         .primary_monitor()
         .ok()
@@ -1856,7 +1857,7 @@ fn position_pill(window: &tauri::WebviewWindow, width_logical: f64, height_logic
         let mpos = monitor.position();
         let win_w = (width_logical * scale) as i32;
         let win_h = (height_logical * scale) as i32;
-        let margin = (PILL_TOP_MARGIN * scale) as i32;
+        let margin = if bar_fx::drawn() { 0 } else { (PILL_TOP_MARGIN * scale) as i32 };
         let x = mpos.x + (msize.width as i32 - win_w) / 2;
         let y = mpos.y + margin;
         let _ = window.set_size(tauri::PhysicalSize::new(win_w.max(1) as u32, win_h.max(1) as u32));

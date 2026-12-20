@@ -15,11 +15,11 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Pencil, RotateCcw, Square } from "lucide-react";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { BarContent, BarPanel, type BarContentProps, type BarPanelKind } from "./components/BarContent";
-import { LiquidBar, liquidHeight } from "./components/LiquidBar";
+import { LiquidBar, liquidHeight, liquidWidth } from "./components/LiquidBar";
 import { WAVE_BARS } from "./components/Waveform";
 import { DEFAULT_MODE, type ModeId } from "./modes";
 import { loadAutoRecord } from "./lib/calendar";
-import type { BarState } from "./lib/barScene";
+import { FREE, type BarState } from "./lib/barScene";
 import { useBarStyle } from "./lib/barStyle";
 import { micLevel } from "./lib/micLevel";
 // NOTE: t() keys are Hungarian source strings (gettext-style, see lib/i18n.ts).
@@ -489,9 +489,11 @@ function Overlay() {
     size = { width: size.width, height: SIZES.hover.height + panelH + 16 };
   }
 
-  // DRAWN STYLES (liquid / aurora): only around a notch; the floating pill stays classic.
+  // DRAWN STYLES (liquid / aurora): around the notch, or hanging from the top edge of a
+  // display without one.
   const [look] = useBarStyle();
-  const drawn = notched && !!look && look.style !== "klasszikus";
+  const drawn = !!notch && !!look && look.style !== "klasszikus";
+  const barRowH = notched ? notchH : FREE.row;
   // Stopping shows "gather" until the text is in, but long enough to be seen.
   const [gathering, setGathering] = useState(false);
   useEffect(() => {
@@ -509,7 +511,7 @@ function Overlay() {
     : "closed";
   const barExtra = panel && barState === "open" ? panelH + 4 : 0;
   // The window is as tall as the bar, so it does not take clicks meant for the app below.
-  if (drawn) size = { width: niWindowW, height: liquidHeight(barState, notchH, barExtra) };
+  if (drawn) size = { width: liquidWidth(barState, notchW, !!meetRec), height: liquidHeight(barState, barRowH, barExtra) };
 
   // The frontend sizes the window (Rust aligns it top-center). We also signal
   // whether we are idle, only then does the pill follow the cursor across
@@ -850,7 +852,7 @@ function Overlay() {
           look={look!}
           state={barState}
           notchW={notchW}
-          notchH={notchH}
+          notchH={barRowH}
           extra={barExtra}
           error={phase === "error"}
           content={barProps}
@@ -912,7 +914,7 @@ function Overlay() {
           </motion.div>
         );
       })()}
-      {!notched && (() => {
+      {!notched && look && !drawn && (() => {
         const expandedW = doneOpen ? 340 : 330;
         // NOTCH MODE: idle, the glass is a THIN STRIP below the notch (the green tabs
         // beside it); on hover it blooms out from UNDER the notch. Non-notch: thin bar ↔ pill.

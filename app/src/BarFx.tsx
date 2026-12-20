@@ -29,6 +29,7 @@ export default function BarFx() {
     const el = canvas.current!;
     const ctx = el.getContext("2d")!;
     const core = new BarCore();
+    core.wide = true;
     let mist: Mist | null = null;
     let glow: Glow | null = null;
     let shown = false;
