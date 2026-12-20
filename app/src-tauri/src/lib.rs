@@ -280,10 +280,24 @@ async fn transcribe_dictation(wav_path: String, model_path: String) -> Result<Tr
     Ok(result)
 }
 
+/// Throws the running dictation away (the key was only tapped once).
+#[tauri::command]
+fn cancel_dictation_record() {
+    MIC_EMIT_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Some(live) = LIVE_STT.lock().ok().and_then(|mut l| l.take()) {
+        live.cancel();
+    }
+    if let Ok(mut rec) = ACTIVE_DICTATION.lock() {
+        rec.take();
+    }
+    dbg("DICTATION cancelled");
+}
+
 /// Stops dictation + saves the WAV; returns the path.
 #[tauri::command]
 fn stop_dictation_record() -> Result<String, String> {
     MIC_EMIT_ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
+    hotkey::ended();
     let mut guard = ACTIVE_DICTATION.lock().map_err(|e| e.to_string())?;
     let rec = guard.take().ok_or("No active dictation")?;
     let path = std::env::temp_dir().join("lavox-dictation.wav");
@@ -2199,6 +2213,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             transcribe_dictation,
+            cancel_dictation_record,
             live_stt::stt_status,
             live_stt::stt_engine_set,
             bar_fx::bar_style_get,

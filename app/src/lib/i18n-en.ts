@@ -207,7 +207,9 @@ export const EN: Record<string, string> = {
   // ── Configurable dictation trigger (SettingsView + Overlay) ──
   "Felvétel… (engedd el a triggert a leállításhoz)":
     "Recording… (release to stop)",
-  "Diktálás triggere (nyomva tartás)": "Dictation hotkey (push to talk)",
+  "Diktálás gombja": "Dictation key",
+  "Nyomva tartva addig diktál, amíg tartod. Kétszer megnyomva szabad a kezed: a következő nyomásra áll le.":
+    "Hold it to dictate while you hold. Press it twice to go hands-free: the next press stops it.",
   "Nyomd le a kombót…": "Press a key combination…",
   "Rögzítés": "Change",
   "Alapértelmezett: Fn nyomva tartás. Tiszta Fn-diktáláshoz állítsd: Rendszerbeállítások → Billentyűzet → „🌐 gomb megnyomására: Semmi”.":

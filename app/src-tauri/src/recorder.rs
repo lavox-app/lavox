@@ -129,6 +129,13 @@ pub struct StreamingRecorder {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// A recording that is thrown away must let go of the microphone as well.
+impl Drop for StreamingRecorder {
+    fn drop(&mut self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
+    }
+}
+
 impl StreamingRecorder {
     /// Starts recording. If `mic_name` = Some(name), that input device is used
     /// (supplied by the bar's mic picker); otherwise the default one.

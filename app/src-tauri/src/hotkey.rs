@@ -7,11 +7,14 @@
 //!
 //! ⚠️ Requires the macOS **Input Monitoring** permission.
 
+use std::time::{Duration, Instant};
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, OnceLock};
-    use crate::hotkey::{combo_active, HotkeyCombo, KeyState};
+    use std::time::Instant;
+    use crate::hotkey::{combo_active, Act, Gesture, HotkeyCombo, KeyState, DOUBLE};
 
     static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
     static CTRL: AtomicBool = AtomicBool::new(false);
@@ -20,7 +23,9 @@ mod imp {
     static CMD: AtomicBool = AtomicBool::new(false);
     static FNKEY: AtomicBool = AtomicBool::new(false);
     static SPACE: AtomicBool = AtomicBool::new(false);
-    static DICTATING: AtomicBool = AtomicBool::new(false);
+    /// The trigger combo is down.
+    static DOWN: AtomicBool = AtomicBool::new(false);
+    static GESTURE: Mutex<Gesture> = Mutex::new(Gesture::new());
     // The active trigger combo watched by the CGEventTap (set via lib.rs
     // set_hotkey/get_hotkey; on startup the persisted value is loaded, Fn default).
     pub(crate) static ACTIVE_COMBO: Mutex<Option<HotkeyCombo>> = Mutex::new(None);
@@ -41,8 +46,35 @@ mod imp {
         }
     }
 
+    /// Feeds the gesture and sends what came out of it.
+    fn gesture(f: impl FnOnce(&mut Gesture) -> Option<Act>) {
+        send(GESTURE.lock().ok().and_then(|mut g| f(&mut g)));
+    }
+    fn send(act: Option<Act>) {
+        match act {
+            Some(Act::Start) => emit("dictation-start"),
+            Some(Act::Stop) => emit("dictation-stop"),
+            Some(Act::Cancel) => emit("dictation-cancel"),
+            Some(Act::HandsFree) => crate::dbg("PTT hands-free"),
+            Some(Act::Wait(n)) => {
+                std::thread::spawn(move || {
+                    std::thread::sleep(DOUBLE);
+                    gesture(|g| g.expire(n));
+                });
+            }
+            None => {}
+        }
+    }
+
+    /// The recording ended without the key (the button on the bar).
+    pub fn ended() {
+        if let Ok(mut g) = GESTURE.lock() {
+            g.ended();
+        }
+    }
+
     /// Measures the current key state against the CONFIGURED combo (combo_active).
-    /// While the full combo is held → dictation; as soon as any part goes up → stop.
+    /// Hold → dictation until release; two quick presses → dictation until the next press.
     /// The watched combo is ACTIVE_COMBO (Fn default); swappable live via set_active_combo.
     fn update() {
         let state = KeyState {
@@ -71,13 +103,15 @@ mod imp {
                 state.fn_, state.ctrl, state.shift, state.alt, state.cmd, state.space
             );
         }
-        let was = DICTATING.load(Ordering::Relaxed);
+        // Fn+Space belongs to the agent: the dictation Fn has just begun is dropped.
+        if state.fn_ && state.space && !(state.ctrl || state.shift || state.alt || state.cmd) {
+            gesture(|g| g.chord());
+        }
+        let was = DOWN.swap(all, Ordering::Relaxed);
         if all && !was {
-            DICTATING.store(true, Ordering::Relaxed);
-            emit("dictation-start");
+            gesture(|g| g.press(Instant::now()));
         } else if !all && was {
-            DICTATING.store(false, Ordering::Relaxed);
-            emit("dictation-stop");
+            gesture(|g| g.release(Instant::now()));
         }
     }
 
@@ -168,10 +202,89 @@ mod imp {
 }
 
 #[cfg(target_os = "macos")]
-pub use imp::start;
+pub use imp::{ended, start};
+
+#[cfg(not(target_os = "macos"))]
+pub fn ended() {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn start(_app: tauri::AppHandle) {}
+
+/// A press shorter than this is a tap, not push-to-talk.
+const TAP: Duration = Duration::from_millis(250);
+/// The second tap has to come within this time.
+const DOUBLE: Duration = Duration::from_millis(400);
+
+#[derive(Debug, PartialEq)]
+enum Act {
+    Start,
+    Stop,
+    /// Throw the recording away: it was a single tap.
+    Cancel,
+    /// The running recording goes on until the next press.
+    HandsFree,
+    /// Call `expire` with this number after `DOUBLE`.
+    Wait(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Phase {
+    Idle,
+    Held(Instant),
+    /// Tapped once; the recording already runs, so no word is lost.
+    Tapped,
+    HandsFree,
+}
+
+/// Hold = dictation while held. Two taps = dictation until the next press.
+struct Gesture {
+    phase: Phase,
+    n: u32,
+}
+
+impl Gesture {
+    const fn new() -> Self {
+        Gesture { phase: Phase::Idle, n: 0 }
+    }
+    fn press(&mut self, now: Instant) -> Option<Act> {
+        let (next, act) = match self.phase {
+            Phase::Idle => (Phase::Held(now), Act::Start),
+            Phase::Tapped => (Phase::HandsFree, Act::HandsFree),
+            Phase::HandsFree => (Phase::Idle, Act::Stop),
+            Phase::Held(_) => return None,
+        };
+        self.phase = next;
+        Some(act)
+    }
+    fn release(&mut self, now: Instant) -> Option<Act> {
+        let Phase::Held(since) = self.phase else { return None };
+        if now.duration_since(since) >= TAP {
+            self.phase = Phase::Idle;
+            return Some(Act::Stop);
+        }
+        self.phase = Phase::Tapped;
+        self.n = self.n.wrapping_add(1);
+        Some(Act::Wait(self.n))
+    }
+    fn expire(&mut self, n: u32) -> Option<Act> {
+        (self.phase == Phase::Tapped && self.n == n).then(|| {
+            self.phase = Phase::Idle;
+            Act::Cancel
+        })
+    }
+    /// The trigger turned out to be part of another shortcut.
+    fn chord(&mut self) -> Option<Act> {
+        matches!(self.phase, Phase::Held(_) | Phase::Tapped).then(|| {
+            self.phase = Phase::Idle;
+            Act::Cancel
+        })
+    }
+    fn ended(&mut self) {
+        if self.phase == Phase::HandsFree {
+            self.phase = Phase::Idle;
+        }
+    }
+}
 
 /// A dictation-trigger combo: modifiers + optional main key (keycode).
 /// For an Fn-only trigger, `key == None`.
@@ -233,6 +346,57 @@ pub fn combo_active(combo: &HotkeyCombo, state: &KeyState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn hold_is_push_to_talk() {
+        let (mut g, t) = (Gesture::new(), Instant::now());
+        assert_eq!(g.press(t), Some(Act::Start));
+        assert_eq!(g.release(t + MS(900)), Some(Act::Stop));
+        assert_eq!(g.press(t + MS(1000)), Some(Act::Start)); // right after it, too
+    }
+
+    #[test]
+    fn two_taps_run_until_the_next_press() {
+        let (mut g, t) = (Gesture::new(), Instant::now());
+        assert_eq!(g.press(t), Some(Act::Start));
+        assert_eq!(g.release(t + MS(90)), Some(Act::Wait(1)));
+        assert_eq!(g.press(t + MS(250)), Some(Act::HandsFree));
+        assert_eq!(g.expire(1), None); // the timer of the first tap is late
+        assert_eq!(g.release(t + MS(340)), None);
+        assert_eq!(g.press(t + MS(9000)), Some(Act::Stop));
+        assert_eq!(g.release(t + MS(9080)), None);
+        assert_eq!(g.press(t + MS(9300)), Some(Act::Start));
+    }
+
+    #[test]
+    fn a_single_tap_is_thrown_away() {
+        let (mut g, t) = (Gesture::new(), Instant::now());
+        g.press(t);
+        g.release(t + MS(90));
+        assert_eq!(g.expire(1), Some(Act::Cancel));
+        assert_eq!(g.press(t + MS(700)), Some(Act::Start));
+    }
+
+    #[test]
+    fn fn_space_drops_the_dictation() {
+        let (mut g, t) = (Gesture::new(), Instant::now());
+        g.press(t);
+        assert_eq!(g.chord(), Some(Act::Cancel));
+        assert_eq!(g.chord(), None); // key repeat
+        assert_eq!(g.release(t + MS(900)), None);
+    }
+
+    #[test]
+    fn stopped_on_the_bar_the_next_press_starts_again() {
+        let (mut g, t) = (Gesture::new(), Instant::now());
+        g.press(t);
+        g.release(t + MS(90));
+        g.press(t + MS(200));
+        g.ended();
+        assert_eq!(g.press(t + MS(5000)), Some(Act::Start));
+    }
 
     fn st(fn_: bool, ctrl: bool, shift: bool, alt: bool, cmd: bool, space: bool) -> KeyState {
         KeyState { fn_, ctrl, shift, alt, cmd, space }

@@ -440,7 +440,7 @@ export function SettingsView({ modelPath, mics }: Props) {
       <div className="setting-row">
         <div className="setting-info">
           <Mic size={16} strokeWidth={1.75} style={{ marginRight: 6, opacity: 0.6 }} />
-          <span>{t("Diktálás triggere (nyomva tartás)")}</span>
+          <span>{t("Diktálás gombja")}</span>
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <code className="hotkey-current">{hotkey ? formatCombo(hotkey) : "…"}</code>
@@ -465,6 +465,9 @@ export function SettingsView({ modelPath, mics }: Props) {
           </button>
         ))}
       </div>
+      <p className="setting-hint">
+        {t("Nyomva tartva addig diktál, amíg tartod. Kétszer megnyomva szabad a kezed: a következő nyomásra áll le.")}
+      </p>
       <p className="setting-hint">
         {t("Alapértelmezett: Fn nyomva tartás. Tiszta Fn-diktáláshoz állítsd: Rendszerbeállítások → Billentyűzet → „🌐 gomb megnyomására: Semmi”.")}
       </p>

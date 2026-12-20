@@ -573,8 +573,16 @@ function Overlay() {
   // Dictation TOGGLE: 1st ⌃⇧Space → recording starts (unlimited time),
   // 2nd ⌃⇧Space → stop + transcript + insert at the cursor.
   // (StreamingRecorder = mic, no fixed time limit.)
-  const startDictation = useCallback(async () => {
-    if (recordingRef.current || runningRef.current) return;
+  // The key can go up before the recording is running: what it asked for waits here.
+  const startingRef = useRef(false);
+  const pendingRef = useRef<"stop" | "cancel" | null>(null);
+  // Started with the key (a tap may throw it away) or with the button on the bar.
+  const byKeyRef = useRef(false);
+  const startDictation = useCallback(async (byKey = false) => {
+    if (recordingRef.current || runningRef.current || startingRef.current) return;
+    startingRef.current = true;
+    pendingRef.current = null;
+    byKeyRef.current = byKey;
     try {
       if (!modelPathRef.current) {
         modelPathRef.current = await invoke<string>("find_model");
@@ -602,9 +610,37 @@ function Overlay() {
         setStatus(t("Hiba: {msg}").replace("{msg}", msg));
       }
     }
+    startingRef.current = false;
+    const asked = pendingRef.current;
+    pendingRef.current = null;
+    if (asked === "stop") stopRef.current();
+    if (asked === "cancel") cancelDictation();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const cancelDictation = useCallback(() => {
+    if (startingRef.current) {
+      pendingRef.current = "cancel";
+      return;
+    }
+    if (!recordingRef.current) return;
+    // A recording from the button on the bar is kept: one tap of the key ends it.
+    if (!byKeyRef.current) {
+      stopRef.current();
+      return;
+    }
+    recordingRef.current = false;
+    invoke("cancel_dictation_record").catch(() => {});
+    setStatus("");
+    setPhase("ready");
+  }, []);
+
+  const stopRef = useRef<() => void>(() => {});
   const stopAndTranscribe = useCallback(async () => {
+    if (startingRef.current) {
+      pendingRef.current = "stop";
+      return;
+    }
     if (!recordingRef.current || runningRef.current) return;
     recordingRef.current = false;
     runningRef.current = true;
@@ -672,6 +708,8 @@ function Overlay() {
     }
   }, []);
 
+  stopRef.current = stopAndTranscribe;
+
   const startCorrection = useCallback(() => {
     editingRef.current = true;
     setEditDraft((transcript?.full_text ?? lastRawRef.current).trim());
@@ -714,13 +752,14 @@ function Overlay() {
     [recordAndTranscribe]
   );
 
-  // PUSH-TO-TALK: ⌃⇧Space held → recording; released → stop + transcript + insert.
-  // Rust sends two events: "dictation-start" (Pressed) and "dictation-stop" (Released).
+  // The key (hotkey.rs): held → recording until release; tapped twice → until the next press;
+  // tapped once → "dictation-cancel", nothing is transcribed.
   useEffect(() => {
     const unStart = listen("dictation-start", () => {
       invoke("dbg_log", { msg: `JS_GOT_DICTATION_START mode=${modeRef.current}` }).catch(() => {});
-      if (modeRef.current === "dictation") startDictation();
+      if (modeRef.current === "dictation") startDictation(true);
     });
+    const unCancel = listen("dictation-cancel", () => cancelDictation());
     const unStop = listen("dictation-stop", () => {
       invoke("dbg_log", { msg: `JS_GOT_DICTATION_STOP mode=${modeRef.current}` }).catch(() => {});
       if (modeRef.current === "dictation") stopAndTranscribe();
@@ -728,8 +767,9 @@ function Overlay() {
     return () => {
       unStart.then((fn) => fn()).catch(() => {});
       unStop.then((fn) => fn()).catch(() => {});
+      unCancel.then((fn) => fn()).catch(() => {});
     };
-  }, [startDictation, stopAndTranscribe]);
+  }, [startDictation, stopAndTranscribe, cancelDictation]);
 
   // REAL-TIME WAVEFORM: Rust sends the microphone RMS level every ~50ms.
   // We normalize it (silence → ~0, speech → ~1) and push it into a rolling buffer:
