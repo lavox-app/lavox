@@ -94,7 +94,7 @@ pub(crate) fn setup(app: &AppHandle) {
             );
             panel.set_hides_on_deactivate(false);
             // hover events while the call app has focus: the card stays while
-            // the mouse is on it (Dávid 2026-12-18)
+            // the mouse is on it
             panel.set_accepts_mouse_moved_events(true);
             panel.set_becomes_key_only_if_needed(true);
             panel.set_has_shadow(false);
@@ -194,9 +194,21 @@ const SERVICE_ADDR: &str = "127.0.0.1:8042";
 
 /// Relays the service's server-sent events to the prompter window as
 /// `prompter-sse` {event, data}. Reconnects every 5 s while the service is down.
-pub(crate) fn start_bridge(app: AppHandle) {
+/// The hotkey is registered only while connected, so on a Mac without the
+/// service ⌃⇧K stays free for other apps.
+pub(crate) fn start_bridge(app: AppHandle, shortcut: tauri_plugin_global_shortcut::Shortcut) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
     std::thread::spawn(move || loop {
-        let _ = relay_events(&app);
+        if let Ok(stream) = std::net::TcpStream::connect(SERVICE_ADDR) {
+            let taken = app.global_shortcut().register(shortcut);
+            if let Err(e) = &taken {
+                crate::dbg(&format!("PROMPTER_HOTKEY_FAIL {e}"));
+            }
+            let _ = relay_events(&app, stream);
+            if taken.is_ok() {
+                let _ = app.global_shortcut().unregister(shortcut);
+            }
+        }
         std::thread::sleep(std::time::Duration::from_secs(5));
     });
 }
@@ -207,9 +219,8 @@ struct SseEvent {
     data: String,
 }
 
-fn relay_events(app: &AppHandle) -> std::io::Result<()> {
+fn relay_events(app: &AppHandle, mut stream: std::net::TcpStream) -> std::io::Result<()> {
     use std::io::{BufRead, BufReader, Write};
-    let mut stream = std::net::TcpStream::connect(SERVICE_ADDR)?;
     // the service pings every 15 s; 60 s of silence = dead connection
     stream.set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
     stream.write_all(b"GET /events HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n")?;

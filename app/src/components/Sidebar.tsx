@@ -1,14 +1,14 @@
 // Left sidebar for the main window: the visual style of the web dashboard's
 // Sidebar (logo + title on top, mode nav items with icons + active state with teal background).
 // NOTE: t() keys are Hungarian source strings (gettext-style, see lib/i18n.ts).
-import { Settings } from "lucide-react";
+import { Settings, Sparkles } from "lucide-react";
 import { MODES, type ModeId } from "../modes";
 import { t } from "../lib/i18n";
 
 interface Props {
   // the active mode, or "settings" when the Settings view is active
-  current: ModeId | "settings";
-  onSelect: (mode: ModeId | "settings") => void;
+  current: ModeId | "settings" | "setup";
+  onSelect: (mode: ModeId | "settings" | "setup") => void;
   // the loaded model's file name (small caption at the bottom), if any
   modelName?: string | null;
 }
@@ -72,6 +72,10 @@ export function Sidebar({ current, onSelect, modelName }: Props) {
       {/* Settings + model info */}
       <div className="sidebar-footer">
         <nav className="sidebar-nav">
+          <button type="button" className={`nav-item ${current === "setup" ? "nav-item-active" : ""}`} onClick={() => onSelect("setup")}>
+            <span className="nav-item-icon"><Sparkles size={18} strokeWidth={1.75} /></span>
+            <span>{t("Első lépések")}</span>
+          </button>
           <button
             type="button"
             className={`nav-item ${current === "settings" ? "nav-item-active" : ""}`}

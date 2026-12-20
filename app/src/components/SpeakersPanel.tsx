@@ -10,18 +10,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Users, Mic, Trash2, RefreshCw } from "lucide-react";
 import { t } from "../lib/i18n";
+import { CloudPairing } from "./CloudPairing";
+import { hasMeetingConnection, type ServerConfig } from "../lib/setup";
 
 interface Speaker {
   id: string;
   name: string;
   is_me: boolean;
   num_samples: number;
-}
-
-interface ServerConfig {
-  url: string;
-  api_key: string;
-  workspace: string;
 }
 
 /** Sample text read aloud during the 20s enrollment (Hungarian, phoneme-rich).
@@ -34,12 +30,10 @@ const PROMPT_SENTENCE =
 
 const RECORD_SECONDS = 20;
 
-export function SpeakersPanel() {
+export function SpeakersPanel({ onConfigChange, configured }: { onConfigChange?: (config: ServerConfig) => void; configured: boolean }) {
   const [cfg, setCfg] = useState<ServerConfig>({ url: "", api_key: "", workspace: "default" });
   const [cfgSaved, setCfgSaved] = useState(false);
-  const [pairCode, setPairCode] = useState("");
-  const [pairing, setPairing] = useState(false);
-  const [pairMsg, setPairMsg] = useState("");
+  const [manualServer, setManualServer] = useState(false);
   const [speakers, setSpeakers] = useState<Speaker[]>([]);
   const [listErr, setListErr] = useState("");
   const [loading, setLoading] = useState(false);
@@ -76,39 +70,24 @@ export function SpeakersPanel() {
 
   // First load of the list as soon as there is a server URL.
   useEffect(() => {
-    if (cfg.url.trim()) refresh();
-  }, [cfg.url, refresh]);
+    if (configured || hasMeetingConnection(cfg) || manualServer) refresh();
+  }, [cfg, configured, manualServer, refresh]);
 
   const saveConfig = useCallback(async () => {
+    if (!hasMeetingConnection(cfg, true)) {
+      setListErr(t("Adj meg érvényes, http:// vagy https:// kezdetű szervercímet."));
+      return;
+    }
     try {
       await invoke("set_server_config", { config: cfg });
+      onConfigChange?.(cfg);
       setCfgSaved(true);
       setTimeout(() => setCfgSaved(false), 1800);
       refresh();
     } catch (e) {
       setListErr(String(e));
     }
-  }, [cfg, refresh]);
-
-  /** Redeem the code shown in the webapp's onboarding, the server config
-   * (url/api_key/workspace) automatically points to the Lavox cloud, no manual
-   * setup. The background heartbeat starts on its own from here. */
-  const doPair = useCallback(async () => {
-    const code = pairCode.trim();
-    if (!code || pairing) return;
-    setPairing(true);
-    setPairMsg("");
-    try {
-      const newCfg = await invoke<ServerConfig>("hub_pair_claim", { code });
-      setCfg(newCfg);
-      setPairCode("");
-      setPairMsg(t("Párosítva ✓ — a Hub mostantól a felhős fiókodhoz kapcsolódik"));
-    } catch (e) {
-      setPairMsg(t("Hiba: {msg}").replace("{msg}", String(e)));
-    } finally {
-      setPairing(false);
-    }
-  }, [pairCode, pairing]);
+  }, [cfg, refresh, onConfigChange]);
 
   const startEnroll = useCallback(async () => {
     const name = newName.trim();
@@ -162,30 +141,12 @@ export function SpeakersPanel() {
         {t("A meeting-átiratban név szerint azonosítja, ki beszél. Rögzíts 20 mp hangmintát beszélőnként.")}
       </p>
 
-      {/* Cloud pairing: the webapp's onboarding shows a code to enter here.
-          After a successful pairing, the server fields fill in by themselves. */}
-      <div className="setting-row" style={{ gap: 8 }}>
-        <input
-          className="api-key-input"
-          placeholder={t("Párosító kód a webappból (pl. E9MK-G3YD)")}
-          value={pairCode}
-          onChange={(e) => setPairCode(e.target.value)}
-          disabled={pairing}
-          style={{ flex: 2 }}
-        />
-        <button
-          className="btn-sm btn-teal"
-          type="button"
-          onClick={doPair}
-          disabled={!pairCode.trim() || pairing}
-        >
-          {pairing ? "…" : t("Párosítás")}
-        </button>
-      </div>
-      {pairMsg && <p className="setting-hint">{pairMsg}</p>}
+      <CloudPairing config={cfg} onPaired={(next) => { setCfg(next); onConfigChange?.(next); }} />
 
       {/* Server settings (the diarization server; local or cloud):
           fills in on its own after pairing; manual entry is only for self-hosting. */}
+      <details className="mic-list" onToggle={(event) => setManualServer(event.currentTarget.open)}>
+      <summary>{t("Saját szerver (haladó beállítások)")}</summary>
       <div className="setting-row" style={{ gap: 8 }}>
         <input
           className="api-key-input"
@@ -206,9 +167,10 @@ export function SpeakersPanel() {
           {cfgSaved ? t("Mentve ✓") : t("Mentés")}
         </button>
       </div>
+      </details>
 
-      {!cfg.url.trim() ? (
-        <p className="setting-hint">{t("Add meg a transzkripciós szerver címét a beszélő-profilokhoz.")}</p>
+      {!configured && !hasMeetingConnection(cfg) && !manualServer ? (
+        <p className="setting-hint">{t("A beszélőprofilok a meetingek feldolgozási kapcsolatának beállítása után érhetők el.")}</p>
       ) : (
         <>
           {/* Profile list */}

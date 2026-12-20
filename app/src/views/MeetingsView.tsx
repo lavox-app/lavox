@@ -24,7 +24,7 @@ function fmtDate(iso: string): string {
     : d.toLocaleString("hu-HU", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-export function MeetingsView() {
+export function MeetingsView({ connected, onOpenSetup }: { connected: boolean; onOpenSetup: () => void }) {
   const mode = getMode("meeting");
   const Icon = mode.icon;
 
@@ -161,6 +161,8 @@ export function MeetingsView() {
         </p>
       </header>
 
+      {!connected && <div className="setup-reopen"><div><strong>{t("Készítsd elő az első meetinget")}</strong><p>{t("Az átirathoz párosítsd a Lavox-fiókodat, vagy állíts be saját szervert.")}</p></div><button type="button" className="btn-sm btn-teal" onClick={onOpenSetup}>{t("Első lépések")}</button></div>}
+
       <div className="setting-row">
         <div className="setting-info">
           <span>{t("Meetingek ({n})").replace("{n}", String(entries.length))}</span>
@@ -173,7 +175,7 @@ export function MeetingsView() {
 
       {entries.length === 0 && (
         <p className="setting-hint">
-          {t("Még nincs meeting — lépj be egy Google Meetbe (a bővítmény felajánlja a rögzítést), vagy kapcsold be az auto-rögzítést a Beállításokban.")}
+          {t("Még nincs meeting. A képernyő tetején lévő Lavox sávon kattints a Meeting felvétel gombra, majd állítsd le a felvételt. Ezután frissítsd ezt a listát.")}
         </p>
       )}
 

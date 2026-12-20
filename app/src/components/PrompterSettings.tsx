@@ -52,6 +52,9 @@ export function PrompterSettings() {
     invoke("prompter_set_hide_on_share", { hidden: next }).catch(() => setHideOnShare(!next));
   };
 
+  // The service is a separate program; without it there is nothing to set here.
+  if (!online) return null;
+
   const auto = status?.config.auto ?? true;
 
   return (
@@ -60,16 +63,12 @@ export function PrompterSettings() {
         <Lightbulb size={16} strokeWidth={1.75} style={{ marginRight: 6, verticalAlign: -2 }} />
         {t("Meeting-súgó")}
       </h2>
-      <div className={`bridge-status ${online ? "ok" : "warn"}`}>
+      <div className="bridge-status ok">
         <span className="bridge-dot" />
         <span>
-          {online === null
-            ? t("Állapot lekérése…")
-            : !online
-              ? t("A súgó-szolgáltatás nem fut (lavox-prompter, 8042-es port).")
-              : status?.state === "listening"
-                ? t("Figyel — a partner kérdéseire vázlatot ad.")
-                : t("Készenlétben — meeting-felvételnél magától indul.")}
+          {status?.state === "listening"
+            ? t("Figyel — a partner kérdéseire vázlatot ad.")
+            : t("Készenlétben — meeting-felvételnél magától indul.")}
         </span>
       </div>
 

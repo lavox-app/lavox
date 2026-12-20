@@ -12,10 +12,13 @@ import { Mic, FileDown } from "lucide-react";
 import { getMode } from "../modes";
 import type { TranscriptResult } from "../lib/types";
 import { t } from "../lib/i18n";
+import { ModelSetup } from "../components/ModelSetup";
+import type { ModelDownload } from "../lib/useModelDownload";
 
 interface Props {
-  modelPath: string | null;
+  model: ModelDownload;
   mics: string[];
+  onOpenSetup: () => void;
 }
 
 type Phase = "idle" | "recording" | "transcribing";
@@ -27,7 +30,8 @@ function formatTime(ms: number): string {
   return `${m}:${sec.toString().padStart(2, "0")}`;
 }
 
-export function DictationView({ modelPath, mics }: Props) {
+export function DictationView({ model, mics, onOpenSetup }: Props) {
+  const { modelPath } = model;
   const mode = getMode("dictation");
 
   // Transcription state
@@ -63,7 +67,7 @@ export function DictationView({ modelPath, mics }: Props) {
   // Recording + transcription, the existing, working flow.
   async function recordAndTranscribe() {
     if (!modelPath) {
-      setStatus(t("Nincs modell — tedd a .bin fájlt a models/ mappába"));
+      setStatus(t("A diktáláshoz előbb töltsd le a beszédmodellt ezen az oldalon."));
       return;
     }
 
@@ -116,6 +120,9 @@ export function DictationView({ modelPath, mics }: Props) {
         <p className="view-subtitle">{t(mode.description)}</p>
       </header>
 
+      {!modelPath && <ModelSetup model={model} />}
+      <p className="setting-hint"><button className="setup-text-button" type="button" onClick={onOpenSetup}>{t("Segítség a gyorsbillentyűhöz és az engedélyekhez")}</button></p>
+
       <div className="controls">
         <label>
           {t("Hossz:")}
@@ -134,7 +141,7 @@ export function DictationView({ modelPath, mics }: Props) {
 
         <button
           onClick={recordAndTranscribe}
-          disabled={busy}
+          disabled={busy || !modelPath}
           className={`btn-primary ${phase === "recording" ? "btn-recording" : ""}`}
         >
           {phase === "recording"

@@ -1730,10 +1730,76 @@ fn transcribe_wav(wav_path: String, model_path: String) -> Result<TranscriptResu
 }
 
 // ---- MODEL DOWNLOAD (first-run: whisper GGML model from HuggingFace) ----
+/// Open only the settings panes used by the setup guide. Opening a pane does
+/// not grant permission; the user remains in control of each macOS prompt.
+#[tauri::command]
+fn open_onboarding_settings(app: tauri::AppHandle, panel: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let url = match panel.as_str() {
+        "microphone" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        "accessibility" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        "input-monitoring" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent",
+        "screen-recording" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+        "keyboard" => "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
+        _ => return Err("Unknown setup settings pane".to_string()),
+    };
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn has_server_config() -> bool {
+    remote::has_saved_config()
+}
+
 // The product default is large-v3-turbo (good Hungarian quality); ~1.6 GB.
 const MODEL_URL: &str =
     "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin";
 const MODEL_FILENAME: &str = "ggml-large-v3-turbo.bin";
+static MODEL_DOWNLOAD_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Reject empty/error-page files before offering them as a speech model.
+/// This is a format sanity check, not a checksum or full model validation.
+fn has_ggml_header(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else { return false; };
+    let mut header = [0_u8; 4];
+    file.read_exact(&mut header).is_ok() && u32::from_le_bytes(header) == 0x67676d6c
+}
+
+fn verify_download_length(downloaded: u64, total: u64) -> Result<(), String> {
+    if downloaded == 0 || (total > 0 && downloaded != total) {
+        Err(format!("Incomplete model download ({downloaded} of {total} bytes). Please retry."))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod launch_setup_tests {
+    use super::verify_download_length;
+
+    #[test]
+    fn empty_download_is_rejected() {
+        assert!(verify_download_length(0, 0).is_err());
+        assert!(verify_download_length(0, 1024).is_err());
+    }
+
+    #[test]
+    fn truncated_and_oversized_downloads_are_rejected() {
+        assert!(verify_download_length(512, 1024).is_err());
+        assert!(verify_download_length(2048, 1024).is_err());
+    }
+
+    #[test]
+    fn complete_download_is_accepted() {
+        assert!(verify_download_length(1024, 1024).is_ok());
+    }
+
+    #[test]
+    fn chunked_transfer_without_content_length_is_supported() {
+        assert!(verify_download_length(1024, 0).is_ok());
+    }
+}
 
 /// The user's model directory (app-support), download_model writes here, and
 /// find_model searches it too. This keeps the model OUT of the iCloud-synced repo.
@@ -1750,15 +1816,22 @@ async fn download_model(app: tauri::AppHandle) -> Result<String, String> {
     use tauri::Emitter;
     use tokio::io::AsyncWriteExt;
 
+    let _download_guard = MODEL_DOWNLOAD_LOCK.try_lock()
+        .map_err(|_| "A model download is already running. Follow its progress in setup.".to_string())?;
+
     let dir = models_data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dest = dir.join(MODEL_FILENAME);
-    if dest.exists() {
+    if has_ggml_header(&dest) {
         return Ok(dest.to_string_lossy().to_string());
     }
     let tmp = dir.join(format!("{MODEL_FILENAME}.part"));
 
-    let mut resp = reqwest::get(MODEL_URL)
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .read_timeout(std::time::Duration::from_secs(90))
+        .build().map_err(|e| e.to_string())?;
+    let mut resp = client.get(MODEL_URL).send()
         .await
         .map_err(|e| format!("Connection failed: {e}"))?;
     if !resp.status().is_success() {
@@ -1785,6 +1858,10 @@ async fn download_model(app: tauri::AppHandle) -> Result<String, String> {
     }
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
+    verify_download_length(downloaded, total)?;
+    if !has_ggml_header(&tmp) {
+        return Err("The downloaded file is not a GGML speech model. Please retry.".to_string());
+    }
     std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
     let _ = app.emit(
         "model-download-progress",
@@ -1832,7 +1909,7 @@ fn find_model() -> Result<String, String> {
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|e| e.to_str()) == Some("bin") {
+                if path.extension().and_then(|e| e.to_str()) == Some("bin") && has_ggml_header(&path) {
                     let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
                     if best.as_ref().map(|(s, _)| size > *s).unwrap_or(true) {
                         best = Some((size, path));
@@ -2126,17 +2203,12 @@ pub fn run() {
                 }
             }
             position_pill(&overlay, PILL_LINE_W, PILL_LINE_H);
-            // Meeting prompter window (hidden until a hint arrives) + its hotkey.
+            // Meeting prompter window (hidden until a hint arrives). Its hotkey is
+            // taken only while the separate service is running.
             prompter::setup(app.handle());
             // The effect under the notch bar (hidden until there is something to draw).
             bar_fx::setup(app.handle());
-            prompter::start_bridge(app.handle().clone());
-            {
-                use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
-                if let Err(e) = app.global_shortcut().register(prompter_shortcut) {
-                    dbg(&format!("PROMPTER_HOTKEY_FAIL {e}"));
-                }
-            }
+            prompter::start_bridge(app.handle().clone(), prompter_shortcut);
             // M4: start the calendar poller in the background.
             calendar::start_polling(app.handle().clone(), cal_state.clone());
             if let Some(helper) = find_syscap() {
@@ -2216,6 +2288,7 @@ pub fn run() {
             cancel_dictation_record,
             live_stt::stt_status,
             live_stt::stt_engine_set,
+            live_stt::stt_key_set,
             bar_fx::bar_style_get,
             bar_fx::bar_style_set,
             bar_fx::bar_fx_show,
@@ -2245,6 +2318,8 @@ pub fn run() {
             delete_enrolled_speaker,
             find_model,
             download_model,
+            open_onboarding_settings,
+            has_server_config,
             list_meetings,
             load_capture,
             save_capture,

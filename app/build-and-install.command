@@ -17,6 +17,18 @@
 set -e
 cd "$(dirname "$0")" || exit 1
 
+# Publishing requires a Developer ID build and notarization. Keep the local
+# ad-hoc development path available, but never upload it as a release.
+if [ "${1:-}" = "--release" ]; then
+  for name in LAVOX_SIGN_IDENTITY LAVOX_NOTARY_KEY_ID LAVOX_NOTARY_KEY_ISSUER LAVOX_NOTARY_KEY_PATH; do
+    if [ -z "${!name:-}" ]; then
+      echo "Release stopped: $name is required for a signed, notarized release." >&2
+      echo "For public DMGs, use the Release macOS GitHub Actions workflow." >&2
+      exit 1
+    fi
+  done
+fi
+
 # Default (self-signed "Hangar Dev") cert, the TCC permissions are bound to it.
 # Signing identity for the installed app. TCC permissions (mic, screen) stick
 # to the signature, use a stable self-signed cert if you rebuild often
@@ -152,6 +164,26 @@ echo "(you can close this window)"
 # signature and the extended attributes. With plain `zip`, Gatekeeper rejects
 # the app on the other machine. See: docs/superpowers/specs/2026-08-12-hub-installer-design.md
 if [ "${1:-}" = "--release" ]; then
+  echo "== Verifying the release before upload =="
+  HELPER="$APP_DST/Contents/Resources/helpers/syscap"
+  test -x "$HELPER"
+  codesign --verify --strict --verbose=2 "$HELPER"
+  codesign --verify --deep --strict --verbose=2 "$APP_DST"
+  APP_SIGNATURE="$(codesign --display --verbose=4 "$APP_DST" 2>&1)"
+  HELPER_SIGNATURE="$(codesign --display --verbose=4 "$HELPER" 2>&1)"
+  if ! printf '%s\n' "$APP_SIGNATURE" | grep -F 'Authority=Developer ID Application:' >/dev/null \
+    || ! printf '%s\n' "$HELPER_SIGNATURE" | grep -F 'Authority=Developer ID Application:' >/dev/null; then
+    echo "Release stopped: the app and helper must both have Developer ID signatures." >&2
+    exit 1
+  fi
+  APP_TEAM="$(printf '%s\n' "$APP_SIGNATURE" | sed -n 's/^TeamIdentifier=//p')"
+  HELPER_TEAM="$(printf '%s\n' "$HELPER_SIGNATURE" | sed -n 's/^TeamIdentifier=//p')"
+  if [ -z "$APP_TEAM" ] || [ "$APP_TEAM" != "$HELPER_TEAM" ]; then
+    echo "Release stopped: the app and helper must have matching Developer ID teams." >&2
+    exit 1
+  fi
+  spctl --assess --type execute --verbose=2 "$APP_DST"
+  xcrun stapler validate "$APP_DST"
   echo ""
   echo "== 7/7 Release upload to the VPS =="
   VERSION=$(date -u +%Y%m%d-%H%M)

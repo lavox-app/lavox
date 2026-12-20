@@ -1,0 +1,215 @@
+name: Release macOS
+
+# Started by hand, because it needs an Apple Developer ID. It replaces the DMG of
+# an existing release with a notarized one (the asset name stays the same, so
+# the README's download link keeps working).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build, e.g. v0.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: signed and notarized Apple Silicon DMG
+    runs-on: macos-15
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+      LAVOX_DESKTOP_CLIENT_ID: ${{ secrets.LAVOX_DESKTOP_CLIENT_ID }}
+      LAVOX_DESKTOP_CLIENT_SECRET: ${{ secrets.LAVOX_DESKTOP_CLIENT_SECRET }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: app/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: app/pnpm-lock.yaml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+
+      - name: Require release credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in \
+            APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_API_ISSUER APPLE_API_KEY APPLE_API_PRIVATE_KEY
+          do
+            if [ -z "${!name:-}" ]; then
+              echo "Missing required GitHub Actions secret: $name" >&2
+              exit 1
+            fi
+          done
+
+          if [ -z "${KEYCHAIN_PASSWORD:-}" ]; then
+            keychain_password="$(openssl rand -hex 32)"
+            echo "::add-mask::$keychain_password"
+            echo "KEYCHAIN_PASSWORD=$keychain_password" >> "$GITHUB_ENV"
+          fi
+
+          if [ -z "$LAVOX_DESKTOP_CLIENT_ID" ] || [ -z "$LAVOX_DESKTOP_CLIENT_SECRET" ]; then
+            if [ -n "$LAVOX_DESKTOP_CLIENT_ID$LAVOX_DESKTOP_CLIENT_SECRET" ]; then
+              echo "::warning::Google Calendar credentials are incomplete. Both values are omitted from this build."
+            else
+              echo "::warning::Google Calendar credentials are not configured. Calendar integration is unavailable in this build."
+            fi
+            echo "LAVOX_DESKTOP_CLIENT_ID=" >> "$GITHUB_ENV"
+            echo "LAVOX_DESKTOP_CLIENT_SECRET=" >> "$GITHUB_ENV"
+          fi
+
+      - name: Verify tag matches app version
+        working-directory: app
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          test "${RELEASE_TAG}" = "v${version}" || {
+            echo "Tag ${RELEASE_TAG} does not match app version v${version}." >&2
+            exit 1
+          }
+
+      - name: Import Developer ID certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          cert_path="$RUNNER_TEMP/lavox-release.p12"
+          keychain_path="$RUNNER_TEMP/lavox-release.keychain-db"
+          printf '%s' "$APPLE_CERTIFICATE" | openssl base64 -d -A -out "$cert_path"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security import "$cert_path" -k "$keychain_path" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" "$keychain_path"
+          security list-keychains -d user -s "$keychain_path"
+          security find-identity -v -p codesigning "$keychain_path" \
+            | grep -F "$APPLE_SIGNING_IDENTITY" >/dev/null
+
+      - name: Prepare App Store Connect API key
+        shell: bash
+        run: |
+          set -euo pipefail
+          key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+          printf '%s' "$APPLE_API_PRIVATE_KEY" > "$key_path"
+          chmod 600 "$key_path"
+          echo "APPLE_API_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: pnpm install --frozen-lockfile
+
+      # syscap is bundled as a resource, not a Tauri externalBin. Sign it
+      # before packaging so the enclosing app seals its final signature.
+      - name: Build and sign system-audio helper
+        working-directory: app/src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc -O -target arm64-apple-macos13.0 -parse-as-library \
+            helpers/syscap.swift -o helpers/syscap
+          codesign --force --options runtime --timestamp \
+            --keychain "$RUNNER_TEMP/lavox-release.keychain-db" \
+            --sign "$APPLE_SIGNING_IDENTITY" helpers/syscap
+          codesign --verify --strict --verbose=2 helpers/syscap
+          lipo -verify_arch arm64 helpers/syscap
+
+      - name: Build, sign, notarize, and staple DMG
+        working-directory: app
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: pnpm tauri build --bundles dmg --target aarch64-apple-darwin
+
+      - name: Verify release artifact
+        id: artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          dmg="$(find app/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg -name '*.dmg' -type f -print -quit)"
+          test -n "$dmg"
+          test -s "$dmg"
+
+          mount_dir="$RUNNER_TEMP/lavox-dmg"
+          mkdir -p "$mount_dir"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_dir"
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          app_path="$(find "$mount_dir" -maxdepth 1 -name '*.app' -type d -print -quit)"
+          test -n "$app_path"
+          helper_path="$app_path/Contents/Resources/helpers/syscap"
+          test -x "$helper_path"
+          lipo -verify_arch arm64 "$helper_path"
+          codesign --verify --strict --verbose=2 "$helper_path"
+          app_signature="$(codesign --display --verbose=4 "$app_path" 2>&1)"
+          helper_signature="$(codesign --display --verbose=4 "$helper_path" 2>&1)"
+          printf '%s\n' "$app_signature" | grep -F 'Authority=Developer ID Application:' >/dev/null
+          printf '%s\n' "$helper_signature" | grep -F 'Authority=Developer ID Application:' >/dev/null
+          app_team="$(printf '%s\n' "$app_signature" | sed -n 's/^TeamIdentifier=//p')"
+          helper_team="$(printf '%s\n' "$helper_signature" | sed -n 's/^TeamIdentifier=//p')"
+          if [ -z "$app_team" ] || [ "$app_team" != "$helper_team" ]; then
+            echo "App and helper must have matching Developer ID teams." >&2
+            exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "$app_path"
+          spctl --assess --type execute --verbose=2 "$app_path"
+          xcrun stapler validate "$app_path"
+          hdiutil detach "$mount_dir"
+          trap - EXIT
+
+          mv "$dmg" "$(dirname "$dmg")/Lavox-Hub.dmg"
+          dmg="$(dirname "$dmg")/Lavox-Hub.dmg"
+          checksum="$dmg.sha256"
+          (cd "$(dirname "$dmg")" && shasum -a 256 "$(basename "$dmg")") > "$checksum"
+          (cd "$(dirname "$dmg")" && shasum -a 256 -c "$(basename "$checksum")")
+          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub release
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          DMG: ${{ steps.artifact.outputs.dmg }}
+          CHECKSUM: ${{ steps.artifact.outputs.checksum }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --title "Lavox ${RELEASE_TAG#v}" \
+              --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" "$DMG" "$CHECKSUM" --clobber
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lavox-macos-aarch64
+          path: |
+            ${{ steps.artifact.outputs.dmg }}
+            ${{ steps.artifact.outputs.checksum }}
+          if-no-files-found: error

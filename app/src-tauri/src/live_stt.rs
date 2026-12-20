@@ -57,11 +57,14 @@ fn setting_file() -> std::path::PathBuf {
     std::path::PathBuf::from(home).join("Library/Application Support/live.plansmart.hangar/stt_engine.json")
 }
 
+/// The local model unless the cloud was chosen: without a saved choice no
+/// dictation audio may leave the Mac, not even when a key is present.
 pub fn engine() -> SttEngine {
-    std::fs::read_to_string(setting_file())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(SttEngine::Scribe)
+    engine_from(std::fs::read_to_string(setting_file()).ok().as_deref())
+}
+
+fn engine_from(saved: Option<&str>) -> SttEngine {
+    saved.and_then(|s| serde_json::from_str(s).ok()).unwrap_or(SttEngine::Local)
 }
 
 #[tauri::command]
@@ -121,6 +124,23 @@ pub fn store_key_from_env() -> Result<(), String> {
         .ok_or("ELEVENLABS_API_KEY is not in the environment")?;
     security_framework::passwords::set_generic_password(SERVICE, ACCOUNT, key.trim().as_bytes())
         .map_err(|e| e.to_string())
+}
+
+/// Settings: saves the user's own key in the Keychain, an empty one removes it.
+#[tauri::command]
+pub fn stt_key_set(key: String) -> Result<(), String> {
+    let key = key.trim();
+    #[cfg(target_os = "macos")]
+    if key.is_empty() {
+        let _ = security_framework::passwords::delete_generic_password(SERVICE, ACCOUNT);
+    } else {
+        security_framework::passwords::set_generic_password(SERVICE, ACCOUNT, key.as_bytes())
+            .map_err(|e| e.to_string())?;
+    }
+    if let Ok(mut cached) = KEY.lock() {
+        *cached = (!key.is_empty()).then(|| key.to_string());
+    }
+    Ok(())
 }
 
 // ── Session ────────────────────────────────────────────────────────────────
@@ -336,6 +356,13 @@ mod tests {
             let rms = (mid.iter().map(|s| s * s).sum::<f32>() / mid.len() as f32).sqrt();
             assert!((rms - want).abs() < 0.02, "{hz} Hz: {rms}");
         }
+    }
+
+    #[test]
+    fn audio_stays_on_the_mac_until_the_cloud_is_chosen() {
+        assert!(engine_from(None) == SttEngine::Local);
+        assert!(engine_from(Some("garbage")) == SttEngine::Local);
+        assert!(engine_from(Some("\"scribe\"")) == SttEngine::Scribe);
     }
 
     #[test]

@@ -1,0 +1,4 @@
+NSMicrophoneUsageDescription = "A Lavox Hub a mikrofonodat használja a meetingek, hangjegyzetek és diktálás rögzítéséhez.";
+NSAudioCaptureUsageDescription = "A Lavox Hub a meetingek többi résztvevőjének hangját rögzíti (rendszerhang), hogy az átirat teljes legyen.";
+NSCameraUsageDescription = "A Lavox a kamerát a videó-felvétel arc-buborékjához (PiP) használja.";
+NSAppleEventsUsageDescription = "A Lavox Hub ezzel látja, melyik alkalmazásba kell beilleszteni a szöveget.";

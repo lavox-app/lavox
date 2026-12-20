@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { Settings as SettingsIcon, Calendar, Mic, Sparkles, Globe, Monitor } from "lucide-react";
 // NOTE: t() keys are Hungarian source strings (gettext-style, see lib/i18n.ts).
 // Keep them byte-identical; the English UI copy lives in lib/i18n-en.ts.
@@ -19,13 +18,19 @@ import { SpeakersPanel } from "../components/SpeakersPanel";
 import { PrompterSettings } from "../components/PrompterSettings";
 import { BarStyleSettings } from "../components/BarStyleSettings";
 import { SttEngineSettings } from "../components/SttEngineSettings";
+import { ModelSetup } from "../components/ModelSetup";
+import type { ModelDownload } from "../lib/useModelDownload";
+import type { ServerConfig } from "../lib/setup";
 
 interface Props {
-  modelPath: string | null;
+  model: ModelDownload;
   mics: string[];
+  onOpenSetup: () => void;
+  onServerConfig: (config: ServerConfig) => void;
+  serverConfigured: boolean;
 }
 
-export function SettingsView({ modelPath, mics }: Props) {
+export function SettingsView({ model, mics, onOpenSetup, onServerConfig, serverConfigured }: Props) {
   // Calendar status comes from the Rust token store (not localStorage), the
   // refresh token lives there, and the poller refreshes on its own.
   const [cal, setCal] = useState<CalendarStatus>({ configured: false, connected: false, email: null });
@@ -49,38 +54,6 @@ export function SettingsView({ modelPath, mics }: Props) {
   const [apiKeySaved, setApiKeySaved] = useState(false);
   const [hotkey, setHotkeyState] = useState<HotkeyCombo | null>(null);
   const [capturing, setCapturing] = useState(false);
-
-  // Model download (first-run), follows Rust's "model-download-progress" event.
-  const [dlActive, setDlActive] = useState(false);
-  const [dlPercent, setDlPercent] = useState(0);
-  const [dlError, setDlError] = useState("");
-
-  useEffect(() => {
-    const un = listen<{ downloaded: number; total: number; done?: boolean }>(
-      "model-download-progress",
-      (e) => {
-        const { downloaded, total, done } = e.payload;
-        if (total > 0) setDlPercent(Math.min(100, Math.round((downloaded / total) * 100)));
-        if (done) window.location.reload(); // the App re-runs find_model
-      },
-    );
-    return () => {
-      un.then((f) => f()).catch(() => {});
-    };
-  }, []);
-
-  const startModelDownload = async () => {
-    setDlActive(true);
-    setDlError("");
-    setDlPercent(0);
-    try {
-      await invoke<string>("download_model");
-      window.location.reload();
-    } catch (e) {
-      setDlError(String(e));
-      setDlActive(false);
-    }
-  };
 
   useEffect(() => {
     syncTokenToBackend();
@@ -176,10 +149,15 @@ export function SettingsView({ modelPath, mics }: Props) {
         <p className="view-subtitle">{t("Rendszer-állapot, naptár és felvételi beállítások.")}</p>
       </header>
 
+      <div className="setup-reopen">
+        <div><strong>{t("Első lépések")}</strong><p>{t("Modellletöltés, engedélyek, felhős párosítás és az első sikeres próba.")}</p></div>
+        <button type="button" className="btn-sm btn-teal" onClick={onOpenSetup}>{t("Beállítási útmutató megnyitása")}</button>
+      </div>
+
       {/* --- Interface language --- */}
       <h2 className="section-label">
         <Globe size={16} strokeWidth={1.75} style={{ marginRight: 6, verticalAlign: -2 }} />
-        {t("Felület nyelve")} / Interface language
+        {t("Felület nyelve")}{getUiLang() === "hu" && " / Interface language"}
       </h2>
       <div className="setting-row">
         <div className="setting-info">
@@ -187,6 +165,7 @@ export function SettingsView({ modelPath, mics }: Props) {
         </div>
         <select
           value={getUiLang()}
+          disabled={model.active}
           onChange={(e) => setUiLang(e.target.value as UiLang)}
         >
           <option value="en">English</option>
@@ -201,7 +180,7 @@ export function SettingsView({ modelPath, mics }: Props) {
       <BarStyleSettings />
 
       {/* --- Google Calendar --- */}
-      <h2 className="section-label">
+      <h2 className="section-label" style={{ marginTop: "2rem" }}>
         <Calendar size={16} strokeWidth={1.75} style={{ marginRight: 6, verticalAlign: -2 }} />
         Google Calendar
       </h2>
@@ -395,35 +374,11 @@ export function SettingsView({ modelPath, mics }: Props) {
       </p>
 
       {/* --- Speakers (diarization enrollment) --- */}
-      <SpeakersPanel />
+      <SpeakersPanel onConfigChange={onServerConfig} configured={serverConfigured} />
 
       {/* --- Model --- */}
       <h2 className="section-label" style={{ marginTop: "2rem" }}>{t("Modell")}</h2>
-      {modelPath ? (
-        <p className="full-text">{modelPath}</p>
-      ) : (
-        <>
-          <div className="setting-row">
-            <div className="setting-info">
-              <span>{t("Nincs beszédfelismerő modell — töltsd le egy kattintással.")}</span>
-            </div>
-            <button
-              className="btn-sm btn-teal"
-              type="button"
-              onClick={startModelDownload}
-              disabled={dlActive}
-            >
-              {dlActive ? `${dlPercent}%` : t("Letöltés (1,6 GB)")}
-            </button>
-          </div>
-          {dlActive && (
-            <div className="model-dl-bar">
-              <div className="model-dl-fill" style={{ width: `${dlPercent}%` }} />
-            </div>
-          )}
-          {dlError && <p className="setting-error">{dlError}</p>}
-        </>
-      )}
+      <ModelSetup model={model} />
 
       <details className="mic-list" open={mics.length > 0}>
         <summary>{t("Mikrofonok ({n})").replace("{n}", String(mics.length))}</summary>

@@ -3,12 +3,12 @@
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>A Lavox Hub a mikrofonodat használja a meetingek, hangjegyzetek és diktálás rögzítéséhez.</string>
+    <string>Lavox Hub uses your microphone to record meetings, voice notes and dictation.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>A Lavox Hub a meetingek többi résztvevőjének hangját rögzíti (rendszerhang), hogy az átirat teljes legyen.</string>
+    <string>Lavox Hub records the other participants of a meeting (system audio), so the transcript is complete.</string>
     <key>NSCameraUsageDescription</key>
-    <string>A Lavox a kamerát a videó-felvétel arc-buborékjához (PiP) használja.</string>
+    <string>Lavox Hub uses the camera for the face bubble in video recordings.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>Lavox Hub uses Apple Events to interact with system settings and other apps on your behalf.</string>
+    <string>Lavox Hub uses this to see which app the dictated text should go into.</string>
 </dict>
 </plist>

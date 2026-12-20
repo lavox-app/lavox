@@ -1,0 +1,64 @@
+name: Beta bug report
+description: Report a reproducible problem in the Lavox Mac beta.
+title: "[Beta] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Lavox. This report is public.
+        Do not include API keys, pairing codes, personal meeting recordings, or private transcripts.
+  - type: input
+    id: app-version
+    attributes:
+      label: Lavox version
+      placeholder: "For example: 0.1.1"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac chip
+      placeholder: "For example: macOS 15.7, Apple M2"
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where did it fail?
+      options:
+        - Installation or first launch
+        - Speech model download
+        - Microphone or permissions
+        - Dictation or text insertion
+        - Cloud pairing or server connection
+        - Meeting recording or processing
+        - Memory or AI retrieval
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: Connection type
+      options:
+        - Local dictation without a server
+        - Lavox Cloud
+        - Self-hosted server
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Use a fictional sentence or test meeting if possible.
+      placeholder: "1. Open setup\n2. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+      description: Include the exact error message after removing private information.
+    validations:
+      required: true

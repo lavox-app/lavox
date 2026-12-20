@@ -41,7 +41,7 @@
     {
       "matches": [
         "http://localhost:5190/*",
-        "https://*.lavox.app/*"
+        "https://app.lavox.cloud/*"
       ],
       "js": [
         "dashboard-bridge.js"

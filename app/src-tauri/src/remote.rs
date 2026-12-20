@@ -50,6 +50,15 @@ pub fn load_config() -> ServerConfig {
         .unwrap_or_default()
 }
 
+/// Distinguish an intentionally saved localhost setup from the fresh-install
+/// default. This records configuration, not server reachability.
+pub fn has_saved_config() -> bool {
+    std::fs::read_to_string(config_file())
+        .ok()
+        .and_then(|s| serde_json::from_str::<ServerConfig>(&s).ok())
+        .is_some()
+}
+
 pub fn save_config(cfg: &ServerConfig) -> Result<(), String> {
     let path = config_file();
     if let Some(dir) = path.parent() {
