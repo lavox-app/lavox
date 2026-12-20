@@ -41,14 +41,19 @@ base64 = "0.22"
 # M4: Google Calendar auto-record; multipart: M5 diarized transcript upload
 reqwest = { version = "0.12", features = ["json", "multipart"] }
 chrono = { version = "0.4", features = ["serde"] }
-tokio = { version = "1", features = ["time", "sync", "fs"] }
+tokio = { version = "1", features = ["time", "sync", "fs", "macros", "net"] }
 # M2.2: inserting the transcript at the cursor (clipboard + synthetic Cmd+V)
 # default-features=false → no `image` crate (text only), faster build
 arboard = { version = "3", default-features = false }
+# Live dictation (live_stt.rs): the WebSocket to ElevenLabs Scribe v3 Live
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"
 core-foundation = "0.10"
+# The ElevenLabs key lives in the Keychain (live_stt.rs)
+security-framework = "3"
 # Notch detection (NSScreen.safeAreaInsets / auxiliaryTopLeftArea)
 # NSPasteboard*: receipt-sequenced paste (inject/paste_tx.rs)
 objc2 = "0.6"

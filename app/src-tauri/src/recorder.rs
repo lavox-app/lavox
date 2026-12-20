@@ -91,6 +91,33 @@ pub fn record_mic_to_wav(path: &str, seconds: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Read access to a running recording, for transcribing while it is spoken.
+pub struct Feed {
+    buffer: Arc<Mutex<Vec<f32>>>,
+    channels: usize,
+    pub sample_rate: u32,
+    read: usize,
+}
+
+impl Feed {
+    /// The audio since the previous call, mixed down to mono.
+    pub fn next(&mut self) -> Vec<f32> {
+        let Ok(b) = self.buffer.lock() else { return Vec::new() };
+        let end = b.len() - b.len() % self.channels;
+        let out = b[self.read.min(end)..end]
+            .chunks_exact(self.channels)
+            .map(|f| f.iter().sum::<f32>() / self.channels as f32)
+            .collect();
+        self.read = end;
+        out
+    }
+
+    #[cfg(test)]
+    pub fn of(samples: Arc<Mutex<Vec<f32>>>, sample_rate: u32) -> Self {
+        Self { buffer: samples, channels: 1, sample_rate, read: 0 }
+    }
+}
+
 pub struct StreamingRecorder {
     stop_flag: Arc<AtomicBool>,
     buffer: Arc<Mutex<Vec<f32>>>,
@@ -152,8 +179,9 @@ impl StreamingRecorder {
                 .expect("failed to build input stream");
             stream.play().expect("failed to start stream");
 
+            // a short nap: its length is added to the wait after every dictation
             while !stop_clone.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(10));
             }
             drop(stream);
         });
@@ -171,6 +199,15 @@ impl StreamingRecorder {
     /// Shared level-meter handle for the real-time waveform (RMS, 0.0–~1.0).
     pub fn level_handle(&self) -> Arc<AtomicU32> {
         self.level.clone()
+    }
+
+    pub fn feed(&self) -> Feed {
+        Feed {
+            buffer: self.buffer.clone(),
+            channels: self.channels.max(1) as usize,
+            sample_rate: self.sample_rate,
+            read: 0,
+        }
     }
 
     pub fn stop_and_save(mut self, path: &str) -> Result<String, String> {

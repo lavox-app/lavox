@@ -121,6 +121,11 @@ fn is_hallucination(text: &str) -> bool {
     HALLUCINATIONS.iter().any(|h| t == *h)
 }
 
+/// False when nobody spoke: such a recording needs no transcript at all.
+pub fn has_speech(wav_path: &str) -> bool {
+    load_wav_16khz_mono(wav_path).map_or(true, |s| trim_silence(&s).is_some())
+}
+
 // ── Model cache ─────────────────────────────────────────────────────────────
 /// The loaded whisper context (model) stays in memory after the first
 /// dictation, loading takes several seconds and used to run on EVERY call.

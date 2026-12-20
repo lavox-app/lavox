@@ -614,7 +614,7 @@ function Overlay() {
       const t1 = performance.now();
       invoke("dbg_log", { msg: `WAV_SAVED +${Math.round(t1 - t0)}ms` }).catch(() => {});
       const modelPath = modelPathRef.current as string;
-      const result = await invoke<TranscriptResult>("transcribe_wav", { wavPath, modelPath });
+      const result = await invoke<TranscriptResult>("transcribe_dictation", { wavPath, modelPath });
       const t2 = performance.now();
       const words = result.full_text.trim() ? result.full_text.trim().split(/\s+/).length : 0;
       invoke("dbg_log", { msg: `TRANSCRIBED +${Math.round(t2 - t1)}ms words=${words}` }).catch(() => {});

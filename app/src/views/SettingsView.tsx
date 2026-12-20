@@ -18,6 +18,7 @@ import { loadApiKey, saveApiKey } from "../lib/llm";
 import { SpeakersPanel } from "../components/SpeakersPanel";
 import { PrompterSettings } from "../components/PrompterSettings";
 import { BarStyleSettings } from "../components/BarStyleSettings";
+import { SttEngineSettings } from "../components/SttEngineSettings";
 
 interface Props {
   modelPath: string | null;
@@ -192,6 +193,9 @@ export function SettingsView({ modelPath, mics }: Props) {
           <option value="hu">Magyar</option>
         </select>
       </div>
+
+      {/* --- Dictation engine --- */}
+      <SttEngineSettings />
 
       {/* --- Look of the notch bar --- */}
       <BarStyleSettings />

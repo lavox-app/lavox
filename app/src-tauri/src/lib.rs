@@ -3,6 +3,7 @@
 mod ax_watch;
 mod bar_fx;
 mod bridge;
+mod live_stt;
 mod calendar;
 mod export;
 mod gauth;
@@ -202,6 +203,13 @@ fn start_dictation_record(app: tauri::AppHandle) -> Result<String, String> {
         }
         let rec = recorder::StreamingRecorder::start(selected_mic())?;
         level_handle = rec.level_handle();
+        // Transcribe live while speaking (when that engine is chosen)
+        if let Ok(mut live) = LIVE_STT.lock() {
+            if let Some(stuck) = live.take() {
+                stuck.cancel();
+            }
+            *live = live_stt::start(rec.feed(), get_languages());
+        }
         *guard = Some(rec);
     }
     if let Ok(mut m) = DICTATION_META.lock() {
@@ -234,6 +242,42 @@ fn start_dictation_record(app: tauri::AppHandle) -> Result<String, String> {
         }
     }
     Ok("recording".to_string())
+}
+
+static LIVE_STT: StdMutex<Option<live_stt::Session>> = StdMutex::new(None);
+
+/// The text of the dictation that has just been stopped: from the live session
+/// when there is one, otherwise (or when it fails) from the local model.
+#[tauri::command]
+async fn transcribe_dictation(wav_path: String, model_path: String) -> Result<TranscriptResult, String> {
+    let started = std::time::Instant::now();
+    let live = LIVE_STT.lock().map_err(|e| e.to_string())?.take();
+    let wait = |started: std::time::Instant| started.elapsed().as_millis() as u64;
+    let mut fallback = None;
+    if let Some(session) = live {
+        if !transcribe::has_speech(&wav_path) {
+            session.cancel();
+            return Ok(TranscriptResult { language: "auto".into(), segments: Vec::new(), full_text: String::new() });
+        }
+        match session.finish().await {
+            Ok(text) => {
+                let full_text = dictionary::load().apply(&text);
+                let wait_ms = wait(started);
+                dbg(&format!("STT scribe +{wait_ms}ms"));
+                live_stt::remember(live_stt::LastRun { engine: "scribe".into(), wait_ms, fallback: None });
+                return Ok(TranscriptResult { language: "auto".into(), segments: Vec::new(), full_text });
+            }
+            Err(e) => {
+                dbg(&format!("STT scribe failed +{}ms, using the local model: {e}", wait(started)));
+                fallback = Some(e);
+            }
+        }
+    }
+    let result = tauri::async_runtime::spawn_blocking(move || transcribe_wav(wav_path, model_path))
+        .await
+        .map_err(|e| e.to_string())??;
+    live_stt::remember(live_stt::LastRun { engine: "local".into(), wait_ms: wait(started), fallback });
+    Ok(result)
 }
 
 /// Stops dictation + saves the WAV; returns the path.
@@ -1937,6 +1981,17 @@ fn set_pill_size(app: tauri::AppHandle, width: f64, height: f64) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--store-stt-key") {
+        match live_stt::store_key_from_env() {
+            Ok(()) => println!("The ElevenLabs key is in the Keychain."),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
     // CmdOrCtrl+Shift+Space, Super (Cmd) on macOS, Ctrl elsewhere.
@@ -2123,6 +2178,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            transcribe_dictation,
+            live_stt::stt_status,
+            live_stt::stt_engine_set,
             bar_fx::bar_style_get,
             bar_fx::bar_style_set,
             bar_fx::bar_fx_show,
