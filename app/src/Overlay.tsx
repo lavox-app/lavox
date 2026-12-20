@@ -15,9 +15,13 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Pencil, RotateCcw, Square } from "lucide-react";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { BarContent, BarPanel, type BarContentProps, type BarPanelKind } from "./components/BarContent";
+import { LiquidBar, liquidHeight } from "./components/LiquidBar";
 import { WAVE_BARS } from "./components/Waveform";
 import { DEFAULT_MODE, type ModeId } from "./modes";
 import { loadAutoRecord } from "./lib/calendar";
+import type { BarState } from "./lib/barScene";
+import { useBarStyle } from "./lib/barStyle";
+import { micLevel } from "./lib/micLevel";
 // NOTE: t() keys are Hungarian source strings (gettext-style, see lib/i18n.ts).
 // Keep them byte-identical; the English UI copy lives in lib/i18n-en.ts.
 import { t } from "./lib/i18n";
@@ -485,6 +489,28 @@ function Overlay() {
     size = { width: size.width, height: SIZES.hover.height + panelH + 16 };
   }
 
+  // DRAWN STYLES (liquid / aurora): only around a notch; the floating pill stays classic.
+  const [look] = useBarStyle();
+  const drawn = notched && !!look && look.style !== "klasszikus";
+  // Stopping shows "gather" until the text is in, but long enough to be seen.
+  const [gathering, setGathering] = useState(false);
+  useEffect(() => {
+    if (phase === "transcribing") setGathering(true);
+  }, [phase]);
+  useEffect(() => {
+    if (!gathering) return;
+    const id = window.setTimeout(() => setGathering(false), 550);
+    return () => window.clearTimeout(id);
+  }, [gathering]);
+  const barState: BarState =
+    phase === "recording" ? "talk"
+    : phase === "transcribing" || gathering ? "gather"
+    : hovered || menuOpen || !!panel || !!meetPrompt || videoMenu || phase === "error" ? "open"
+    : "closed";
+  const barExtra = panel && barState === "open" ? panelH + 4 : 0;
+  // The window is as tall as the bar, so it does not take clicks meant for the app below.
+  if (drawn) size = { width: niWindowW, height: liquidHeight(barState, notchH, barExtra) };
+
   // The frontend sizes the window (Rust aligns it top-center). We also signal
   // whether we are idle, only then does the pill follow the cursor across
   // screens (in an active state, size-positioning puts it on the cursor's monitor anyway).
@@ -705,9 +731,7 @@ function Overlay() {
   // the new sample enters on the right, old ones slide out left → a live, speech-reactive wave.
   useEffect(() => {
     const un = listen<number>("mic-level", (e) => {
-      const rms = typeof e.payload === "number" ? e.payload : 0;
-      // Subtract the noise floor + square-root curve → quiet speech shows, silence stays flat.
-      const norm = Math.min(1, Math.sqrt(Math.max(0, rms - 0.004) * 7));
+      const norm = micLevel(e.payload);
       setLevels((prev) => [...prev.slice(1), norm]);
     });
     return () => {
@@ -821,7 +845,18 @@ function Overlay() {
           making room for the content, which floats in only after the expansion. */}
       {/* NOTCH GLASS (mockup): a unified Liquid Glass capsule around the notch.
           Top: two teal pills on the TWO sides of the notch. Bottom (open): waveform. */}
-      {notched && (() => {
+      {drawn && (
+        <LiquidBar
+          look={look!}
+          state={barState}
+          notchW={notchW}
+          notchH={notchH}
+          extra={barExtra}
+          error={phase === "error"}
+          content={barProps}
+        />
+      )}
+      {notched && look && !drawn && (() => {
         // NARROW: the glass width is the same CLOSED = OPEN (notch + two beads, with
         // a small margin so the beads stay INSIDE the rounded corner). Open, it only grows DOWNWARD.
         const glassW = notchW + 108;

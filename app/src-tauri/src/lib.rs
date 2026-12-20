@@ -1,6 +1,7 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
 mod ax_watch;
+mod bar_fx;
 mod bridge;
 mod calendar;
 mod export;
@@ -2050,6 +2051,8 @@ pub fn run() {
             position_pill(&overlay, PILL_LINE_W, PILL_LINE_H);
             // Meeting prompter window (hidden until a hint arrives) + its hotkey.
             prompter::setup(app.handle());
+            // The effect under the notch bar (hidden until there is something to draw).
+            bar_fx::setup(app.handle());
             prompter::start_bridge(app.handle().clone());
             {
                 use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
@@ -2119,6 +2122,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            bar_fx::bar_style_get,
+            bar_fx::bar_style_set,
+            bar_fx::bar_fx_show,
+            bar_fx::bar_fx_hide,
             prompter::prompter_show,
             prompter::prompter_hide,
             prompter::prompter_get_ui,

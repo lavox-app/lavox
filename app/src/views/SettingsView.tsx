@@ -17,6 +17,7 @@ import {
 import { loadApiKey, saveApiKey } from "../lib/llm";
 import { SpeakersPanel } from "../components/SpeakersPanel";
 import { PrompterSettings } from "../components/PrompterSettings";
+import { BarStyleSettings } from "../components/BarStyleSettings";
 
 interface Props {
   modelPath: string | null;
@@ -191,6 +192,9 @@ export function SettingsView({ modelPath, mics }: Props) {
           <option value="hu">Magyar</option>
         </select>
       </div>
+
+      {/* --- Look of the notch bar --- */}
+      <BarStyleSettings />
 
       {/* --- Google Calendar --- */}
       <h2 className="section-label">

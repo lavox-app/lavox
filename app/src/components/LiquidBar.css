@@ -1,0 +1,100 @@
+/* Notch bar, drawn styles. The glass is a plain box under the canvas: the blur radius stays
+   below the closed height, otherwise the glass changes tone when it opens (see .pill). */
+.lq {
+  position: relative;
+  flex: 0 0 auto;
+  user-select: none;
+}
+.lq-glass {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  top: 0;
+  background: rgba(10, 15, 14, 0.5);
+  -webkit-backdrop-filter: blur(16px) saturate(160%) brightness(60%);
+  backdrop-filter: blur(16px) saturate(160%) brightness(60%);
+}
+.lq-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.lq-hit {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 12px;
+  cursor: pointer;
+  /* App.css gives buttons a shadow and a border colour on hover */
+  box-shadow: none;
+}
+.lq-hit:hover,
+.lq-hit:active {
+  background: none;
+}
+.lq-hit:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.85);
+  outline-offset: -2px;
+}
+.lq-mic {
+  left: 12px;
+  top: 0;
+  width: 58px;
+}
+.lq-ic {
+  width: 48px;
+  height: 38px;
+}
+.lq-time {
+  position: absolute;
+  top: 0;
+  right: 14px;
+  width: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  pointer-events: none;
+}
+.lq-row {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+/* the shared buttons, in the colours of this bar */
+.lq .ni-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.13);
+  box-shadow: none;
+}
+.lq .ni-btn:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+.lq .ni-btn-mic {
+  background: #7fe3a6;
+  color: #0c2117;
+}
+.lq .ni-btn-mic:hover {
+  background: #97edb8;
+}
+.lq .ni-btn[data-recording="true"] {
+  background: #ff7466;
+  color: #2c0906;
+}
+.lq-panel {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+}
